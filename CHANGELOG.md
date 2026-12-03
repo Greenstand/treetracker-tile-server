@@ -1,3 +1,10 @@
+## [4.36.9](https://github.com/Greenstand/treetracker-tile-server/compare/v4.36.8...v4.36.9) (2026-12-03)
+
+
+### Bug Fixes
+
+* use one organization map query for each zoom level ([50225b9](https://github.com/Greenstand/treetracker-tile-server/commit/50225b9b73ee9feb962f968a4ccc58bed8825f29))
+
 ## [4.36.8](https://github.com/Greenstand/treetracker-tile-server/compare/v4.36.7...v4.36.8) (2026-12-03)
 
 
