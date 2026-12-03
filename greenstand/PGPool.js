@@ -58,10 +58,9 @@ class PGPool{
   }
 
   /*
-   * handleResult to manipulate the result , here 
-   * is translate the result of db rows to geojson.
-   * The cache key is the sql only, so the result
-   * must not depend on anything else, like the icon
+   * handleResult turns the db result into the value to cache.
+   * The cache key is the sql only, so that value must depend
+   * on the sql only.
    */
   getQuery(sql, handleResult){
     log.info("get query");

@@ -245,11 +245,11 @@ class Config {
         :
         getXML({ icon, json: true, tree: false });
 
-      //cache the geojson only, the cache key is the sql, and the sql does
-      //not depend on the icon, so the icon template is applied per request
-      const geojson = await this.pgPool.getQuery(sql, (result) => {
-        log.debug("result:", result);
-        const points = result.rows.map(row => {
+      // Cache the geojson only. The cache key is the sql, and the sql does
+      // not depend on the icon, so apply the icon template for each request.
+      const geojson = await this.pgPool.getQuery(sql, (dbResult) => {
+        log.debug("result:", dbResult);
+        const points = dbResult.rows.map(row => {
           const coord = JSON.parse(row.latlon).coordinates;
           const count = parseInt(row.count);
           const { count_text, id, latlon, type, zoom_to } = row;
@@ -263,7 +263,8 @@ class Config {
         log.debug("json:", json);
         return json;
       });
-      result = xmlJsonTemplate.replace("json_data", geojson);
+      // A function, so that "$" in the data is not a replacement pattern
+      result = xmlJsonTemplate.replace("json_data", () => geojson);
       log.info("xml length:", result.length);
       if (result.length > 1024 * 1024 * 5) {
         log.warn("the geojons is kind of too big!");
