@@ -1,3 +1,10 @@
+## [4.36.8](https://github.com/Greenstand/treetracker-tile-server/compare/v4.36.7...v4.36.8) (2026-12-03)
+
+
+### Bug Fixes
+
+* release the checks of the tile query values ([247fc70](https://github.com/Greenstand/treetracker-tile-server/commit/247fc702b435301b882418384d73beb5af6c8e9c))
+
 ## [4.36.7](https://github.com/Greenstand/treetracker-tile-server/compare/v4.36.6...v4.36.7) (2026-09-29)
 
 
