@@ -132,8 +132,8 @@ class Config {
         return false;
       }
       if (map_name) {
-        log.info("org map always use bounds");
-        return true;
+        log.info("org map always use global data set");
+        return false;
       } else if (wallet) {
         log.info("wallet map always use global data set");
         return false;
