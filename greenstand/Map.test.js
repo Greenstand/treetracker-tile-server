@@ -92,7 +92,7 @@ describe("Map", () => {
         let result = await map.getQuery();
         expect(queryCount).toBeCalledWith({
           text: expect.stringMatching(/count/i),
-          values: []
+          values: [1]
         });
         expect(result).toMatchObject({
           //case 3
@@ -122,7 +122,7 @@ describe("Map", () => {
         let result = await map.getQuery();
         expect(queryCount).toBeCalledWith({
           text: expect.stringMatching(/count/i),
-          values: []
+          values: [12]
         });
         expect(result).toMatchObject({
           //should call the new query with `join` to the tree, 

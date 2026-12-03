@@ -1,4 +1,5 @@
 const SQLCase2 = require("./SQLCase2");
+const { literal, envelope } = require("../sqlValues");
 
 class SQLCase2Timeline extends SQLCase2{
   
@@ -12,7 +13,7 @@ class SQLCase2Timeline extends SQLCase2{
     if(this.timeline){
       const [_, begin,end] = this.timeline.match(/(.*)_(.*)/);
       result += `
-        AND trees.time_created > '${begin}' AND trees.time_created < '${end}'
+        AND trees.time_created > ${literal(begin)} AND trees.time_created < ${literal(end)}
       `;
     }
     return result;
@@ -25,7 +26,7 @@ class SQLCase2Timeline extends SQLCase2{
   getBoundingBoxQuery(){
     let result = "";
     if (this.bounds) {
-      result += 'AND trees.estimated_geometric_location && ST_MakeEnvelope(' + this.bounds + ', 4326) ';
+      result += 'AND trees.estimated_geometric_location && ST_MakeEnvelope(' + envelope(this.bounds) + ', 4326) ';
     }
     return result;
   }

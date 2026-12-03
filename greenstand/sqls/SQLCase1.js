@@ -1,6 +1,7 @@
 /*
  * Case1, search DB via active_tree_region table,
  */
+const { literal, integer, envelope } = require("../sqlValues");
 
 class SQLCase1 {
 
@@ -36,13 +37,13 @@ class SQLCase1 {
   getFilter() {
     let result = "";
     if (this.isFilteringByUserId) {
-      result += "AND planter_id = " + this.userId + " ";
+      result += "AND planter_id = " + integer(this.userId) + " ";
     }
     if (this.treeIds && this.treeIds.length > 0) {
       result += "AND tree_region.tree_id IN(" + this.treeIds.join(",") + ") ";
     }
     if (this.wallet) {
-      result += "AND wallet.wallet.name = '" + this.wallet + "'"
+      result += "AND wallet.wallet.name = " + literal(this.wallet);
     }
     return result;
   }
@@ -65,7 +66,7 @@ class SQLCase1 {
   getBoundingBoxQuery() {
     let result = "";
     if (this.bounds) {
-      result += ' AND centroid && ST_MakeEnvelope(' + this.bounds + ', 4326) \n';
+      result += ' AND centroid && ST_MakeEnvelope(' + envelope(this.bounds) + ', 4326) \n';
     }
     return result;
   }
@@ -86,7 +87,7 @@ class SQLCase1 {
            SELECT entity.id, entity_relationship.parent_id, 1 as depth, entity_relationship.type, entity_relationship.role
            FROM entity
            LEFT JOIN entity_relationship ON entity_relationship.child_id = entity.id 
-           WHERE entity.id IN (SELECT id FROM entity WHERE map_name = '${this.mapName}')
+           WHERE entity.id IN (SELECT id FROM entity WHERE map_name = ${literal(this.mapName)})
           UNION
            SELECT next_child.id, entity_relationship.parent_id, depth + 1, entity_relationship.type, entity_relationship.role
            FROM entity next_child
@@ -105,7 +106,7 @@ class SQLCase1 {
                   )
               UNION
                 select id from trees where planting_organization_id = (
-                select id from entity where map_name = '${this.mapName}'
+                select id from entity where map_name = ${literal(this.mapName)}
                 )
               ) ids
 

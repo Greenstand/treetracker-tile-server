@@ -45,8 +45,8 @@ class Map{
        */
       //count the trees amount first
       const result = await this.pool.query({
-        text: `select count(*) as count from trees where planter_id = ${this.userid}`,
-        values:[]
+        text: "select count(*) as count from trees where planter_id = $1",
+        values: [this.userid],
       });
       const treeCount = result.rows[0].count;
       parseInt(treeCount);
@@ -78,9 +78,9 @@ class Map{
         SELECT count(wallet.token.id)
         FROM wallet."token" 
         INNER JOIN wallet.wallet ON wallet.wallet.id = wallet.token.wallet_id
-        WHERE wallet.wallet.name = '${this.wallet}'
+        WHERE wallet.wallet.name = $1
         `,
-        values:[]
+        values: [this.wallet],
       });
       const treeCount = result.rows[0].count;
       parseInt(treeCount);

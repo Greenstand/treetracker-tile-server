@@ -2,6 +2,7 @@
  * Search DB by trees table directly, like in the high zoom level, show trees
  * on the map;
  */
+const { literal, integer, envelope } = require("../sqlValues");
 
 
 
@@ -44,16 +45,16 @@ class SQLCase2 {
   getFilter() {
     let result = "";
     if (this.treeid) {
-      result += 'AND trees.id = ' + this.treeid + ' \n';
+      result += 'AND trees.id = ' + integer(this.treeid) + ' \n';
     }
     if (this.uuid) {
-      result += 'AND trees.uuid = ' + this.uuid + ' \n';
+      result += 'AND trees.uuid = ' + literal(this.uuid) + ' \n';
     }
     if (this.userId) {
-      result += "AND trees.planter_id = " + this.userId + " \n";
+      result += "AND trees.planter_id = " + integer(this.userId) + " \n";
     }
     if (this.wallet) {
-      result += "AND wallet.wallet.name = '" + this.wallet + "'\n"
+      result += "AND wallet.wallet.name = " + literal(this.wallet) + "\n";
     }
     if (this.mapName) {
       result += `
@@ -61,7 +62,7 @@ class SQLCase2 {
               trees.planter_id IN (SELECT id FROM planter_in_org)
             OR
               trees.planting_organization_id = (
-                select id from entity where map_name = '${this.mapName}'
+                select id from entity where map_name = ${literal(this.mapName)}
               )
           )
       `;
@@ -76,7 +77,7 @@ class SQLCase2 {
   getBoundingBoxQuery() {
     let result = "";
     if (this.bounds) {
-      result += 'AND trees.estimated_geometric_location && ST_MakeEnvelope(' + this.bounds + ', 4326) ';
+      result += 'AND trees.estimated_geometric_location && ST_MakeEnvelope(' + envelope(this.bounds) + ', 4326) ';
     }
     return result;
   }
@@ -84,10 +85,10 @@ class SQLCase2 {
   getJoinCriteria() {
     let result = "";
     if (this.flavor) {
-      result += "AND tree_attributes.key = 'app_flavor' AND tree_attributes.value = '" + this.flavor + "'";
+      result += "AND tree_attributes.key = 'app_flavor' AND tree_attributes.value = " + literal(this.flavor);
     }
     if (this.token) {
-      result += "INNER JOIN certificates ON trees.certificate_id = certificates.id AND certificates.token = '" + this.token + "'";
+      result += "INNER JOIN certificates ON trees.certificate_id = certificates.id AND certificates.token = " + literal(this.token);
     }
     return result;
   }
@@ -113,7 +114,7 @@ class SQLCase2 {
           SELECT entity.id, entity_relationship.parent_id, 1 as depth, entity_relationship.type, entity_relationship.role
           FROM entity
           LEFT JOIN entity_relationship ON entity_relationship.child_id = entity.id
-          WHERE entity.id IN (SELECT id FROM entity WHERE map_name = '${this.mapName}')
+          WHERE entity.id IN (SELECT id FROM entity WHERE map_name = ${literal(this.mapName)})
           UNION
           SELECT next_child.id, entity_relationship.parent_id, depth + 1, entity_relationship.type, entity_relationship.role
           FROM entity next_child

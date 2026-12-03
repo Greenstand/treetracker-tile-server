@@ -1,4 +1,5 @@
 const SQLCase3 = require("./SQLCase3");
+const { literal } = require("../sqlValues");
 
 class SQLCase3Timeline extends SQLCase3{
 
@@ -8,7 +9,7 @@ class SQLCase3Timeline extends SQLCase3{
   }
 
   static checkTimeline(timeline){
-    if(!timeline.match(/\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}/)){
+    if(!timeline.match(/^\d{4}-\d{2}-\d{2}_\d{4}-\d{2}-\d{2}$/)){
       throw Error("Wrong timeline:" + timeline);
     }
   }
@@ -36,7 +37,7 @@ class SQLCase3Timeline extends SQLCase3{
     if(this.timeline){
       const [_, begin,end] = this.timeline.match(/(.*)_(.*)/);
       result += `
-        AND trees.time_created > '${begin}' AND trees.time_created < '${end}'
+        AND trees.time_created > ${literal(begin)} AND trees.time_created < ${literal(end)}
       `;
     }
     return result;

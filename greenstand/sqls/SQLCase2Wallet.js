@@ -3,6 +3,7 @@
  * on the map;
  */
 const SQLCase2 = require("./SQLCase2");
+const { literal } = require("../sqlValues");
 
 
 class SQLCase2Wallet extends SQLCase2{
@@ -78,7 +79,7 @@ class SQLCase2Wallet extends SQLCase2{
         ORDER BY ID DESC
       ) tree_token
       JOIN wallet.wallet w ON w.id = tree_token.wallet_id
-      WHERE w.name = '${this.wallet}'
+      WHERE w.name = ${literal(this.wallet)}
     ` 
     ;
     console.log(sql);

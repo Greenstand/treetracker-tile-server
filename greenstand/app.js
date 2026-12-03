@@ -5,6 +5,7 @@ const log = require("loglevel");
 const cors = require("cors");
 const { Pool} = require('pg');
 const {Config} = require("./config");
+const { checkTileRequest } = require("./tileRequest");
 
 
 const connectionString = process.env.DB_URL;
@@ -57,9 +58,9 @@ async function buildMapInstance(x, y, z, params){
     const bounds = bboxDb.join(",");
     log.debug("bounds:", bounds);
     const configurationString = await config.getXMLString({ // this is the main configuration
+      ...params,
       zoomLevel: z,
       bounds,
-      ...params,
     });
 
     mapInstance.fromString(configurationString, {
@@ -96,11 +97,11 @@ async function buildMapInstance(x, y, z, params){
   return map;
 }
 
-app.get("/:z/:x/:y.png", async (req, res) => {
+app.get("/:z/:x/:y.png", checkTileRequest, async (req, res) => {
 try{
-  const {x,y,z} = req.params;
+  const {x,y,z,params} = req.tile;
   const begin = Date.now();
-  const map = await buildMapInstance(x, y, z, {...req.query});
+  const map = await buildMapInstance(x, y, z, params);
   log.info("Build map took:", Date.now() - begin, x,y,z,".png");
   const begin2 = Date.now();
   const im = new mapnik.Image(256, 256);
@@ -118,15 +119,15 @@ try{
   res.end(buffer);
 }catch(e){
   log.error("got error in handler:", e);
-  res.status(500).json({message:"something wrong:" + e});
+  res.status(500).json({ message: "Internal Server Error" });
 }
 });
 
-app.get("/:z/:x/:y.grid.json", async (req, res) => {
+app.get("/:z/:x/:y.grid.json", checkTileRequest, async (req, res) => {
 try{
-  const {x,y,z} = req.params;
+  const {x,y,z,params} = req.tile;
   const begin = Date.now();
-  const map = await buildMapInstance(x, y, z, {...req.query});
+  const map = await buildMapInstance(x, y, z, params);
   log.info("Build map took:", Date.now() - begin, x,y,z,".grid");
   const begin2 = Date.now();
   var grid = new mapnik.Grid(256, 256);
@@ -151,15 +152,15 @@ try{
   res.json(json);
 }catch(e){
   log.error("got error in handler:", e);
-  res.status(500).json({message:"something wrong:" + e});
+  res.status(500).json({ message: "Internal Server Error" });
 }
 });
 
-app.get("/new/:z/:x/:y.png", async (req, res) => {
+app.get("/new/:z/:x/:y.png", checkTileRequest, async (req, res) => {
   try{
-    const {x,y,z} = req.params;
+    const {x,y,z,params} = req.tile;
     const begin = Date.now();
-    const map = await buildMapInstance(x, y, z, {...req.query, newIcons: true});
+    const map = await buildMapInstance(x, y, z, {...params, newIcons: true});
     log.info("Build map took:", Date.now() - begin, x,y,z,".png");
     const begin2 = Date.now();
     const im = new mapnik.Image(256, 256);
@@ -177,15 +178,15 @@ app.get("/new/:z/:x/:y.png", async (req, res) => {
     res.end(buffer);
   }catch(e){
     log.error("got error in handler:", e);
-    res.status(500).json({message:"something wrong:" + e});
+    res.status(500).json({ message: "Internal Server Error" });
   }
   });
   
-  app.get("/new/:z/:x/:y.grid.json", async (req, res) => {
+  app.get("/new/:z/:x/:y.grid.json", checkTileRequest, async (req, res) => {
   try{
-    const {x,y,z} = req.params;
+    const {x,y,z,params} = req.tile;
     const begin = Date.now();
-    const map = await buildMapInstance(x, y, z, {...req.query, newIcons: true});
+    const map = await buildMapInstance(x, y, z, {...params, newIcons: true});
     log.info("Build map took:", Date.now() - begin, x,y,z,".grid");
     const begin2 = Date.now();
     var grid = new mapnik.Grid(256, 256);
@@ -210,7 +211,7 @@ app.get("/new/:z/:x/:y.png", async (req, res) => {
     res.json(json);
   }catch(e){
     log.error("got error in handler:", e);
-    res.status(500).json({message:"something wrong:" + e});
+    res.status(500).json({ message: "Internal Server Error" });
   }
   });
 

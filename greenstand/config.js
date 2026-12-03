@@ -259,7 +259,7 @@ class Config {
           `{"type":"FeatureCollection","features":[{"type":"Feature","geometry":
   {"type":"Point","coordinates": [85,0]},"properties":{"count":1, "count_text": "1", "id": 99999, "latlon": {"type":"Point","coordinates":[85,0]}, "type": "cluster", "zoom_to": null}}]}`;
         log.debug("json:", json);
-        const resultHandled = xmlJsonTemplate.replace("json_data", json);
+        const resultHandled = xmlJsonTemplate.replace("json_data", () => json);
         return resultHandled;
       });
       log.info("xml length:", result.length);
@@ -274,9 +274,12 @@ class Config {
         :
         getXML({ icon, json: false, tree: false });
       const xmlStringWithDB = replace(xmlTemplate);
+      if (String(sql).includes("]]>")) {
+        throw new Error("The SQL contains the end of a CDATA section, so it cannot go into the Mapnik style");
+      }
       result = xmlStringWithDB.replace(
         "select * from trees",
-        sql,
+        () => sql,
       );
     }
     return result;

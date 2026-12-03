@@ -1,6 +1,7 @@
 /*
  * Case4, search DB via clusters table
  */
+const { envelope } = require("../sqlValues");
 
 class SQLCase4{
 
@@ -14,7 +15,7 @@ class SQLCase4{
   getBoundingBoxQuery(){
     let result = "";
     if (this.bounds) {
-      result += 'AND location && ST_MakeEnvelope(' + this.bounds + ', 4326) ';
+      result += 'AND location && ST_MakeEnvelope(' + envelope(this.bounds) + ', 4326) ';
     }
     return result;
   }

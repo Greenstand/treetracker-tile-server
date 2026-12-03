@@ -1,6 +1,7 @@
 /*
  * Case3, to filter and count all stuff via trees table directly, it would be slow if the data set is huge
  */
+const { literal, integer, envelope } = require("../sqlValues");
 
 class SQLCase3 {
 
@@ -86,10 +87,10 @@ class SQLCase3 {
   getFilter() {
     let result = "";
     if (this.userid) {
-      result += 'AND trees.planter_id = ' + this.userid + ' ';
+      result += 'AND trees.planter_id = ' + integer(this.userid) + ' ';
     }
     if (this.wallet) {
-      result += "AND wallet.wallet.name = '" + this.wallet + "'"
+      result += "AND wallet.wallet.name = " + literal(this.wallet);
     }
     return result;
   }
@@ -103,7 +104,7 @@ class SQLCase3 {
            SELECT entity.id, entity_relationship.parent_id, 1 as depth, entity_relationship.type, entity_relationship.role
            FROM entity
            LEFT JOIN entity_relationship ON entity_relationship.child_id = entity.id 
-           WHERE entity.id IN (SELECT id FROM entity WHERE map_name = '${this.mapName}')
+           WHERE entity.id IN (SELECT id FROM entity WHERE map_name = ${literal(this.mapName)})
           UNION
            SELECT next_child.id, entity_relationship.parent_id, depth + 1, entity_relationship.type, entity_relationship.role
            FROM entity next_child
@@ -122,7 +123,7 @@ class SQLCase3 {
                     )
                 UNION
                   select id from trees where planting_organization_id = (
-                  select id from entity where map_name = '${this.mapName}'
+                  select id from entity where map_name = ${literal(this.mapName)}
                   )
                 ) ids
             )
@@ -141,7 +142,7 @@ class SQLCase3 {
       result += "INNER JOIN tree_attributes ON tree_attributes.tree_id = trees.id";
     }
     if (this.token) {
-      result += "INNER JOIN certificates ON trees.certificate_id = certificates.id AND certificates.token = '" + this.token + "'";
+      result += "INNER JOIN certificates ON trees.certificate_id = certificates.id AND certificates.token = " + literal(this.token);
     }
     if (this.mapName) {
       result += "INNER JOIN org_tree_id ON org_tree_id.id = trees.id";
@@ -152,7 +153,7 @@ class SQLCase3 {
   getJoinCriteria() {
     let result = "";
     if (this.flavor) {
-      result += "AND tree_attributes.key = 'app_flavor' AND tree_attributes.value = '" + this.flavor + "'";
+      result += "AND tree_attributes.key = 'app_flavor' AND tree_attributes.value = " + literal(this.flavor);
     }
     return result;
   }
@@ -164,7 +165,7 @@ class SQLCase3 {
   getBoundingBoxQuery() {
     let result = "";
     if (this.bounds) {
-      result += 'AND trees.estimated_geometric_location && ST_MakeEnvelope(' + this.bounds + ', 4326) ';
+      result += 'AND trees.estimated_geometric_location && ST_MakeEnvelope(' + envelope(this.bounds) + ', 4326) ';
     }
     return result;
   }
