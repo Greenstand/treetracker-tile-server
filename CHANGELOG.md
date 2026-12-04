@@ -1,3 +1,10 @@
+# [4.37.0](https://github.com/Greenstand/treetracker-tile-server/compare/v4.36.11...v4.37.0) (2026-12-04)
+
+
+### Features
+
+* send a Cache-Control header with the tiles ([dc5f36b](https://github.com/Greenstand/treetracker-tile-server/commit/dc5f36ba2d45a28902d70181de5aef5246190046))
+
 ## [4.36.11](https://github.com/Greenstand/treetracker-tile-server/compare/v4.36.10...v4.36.11) (2026-12-04)
 
 
