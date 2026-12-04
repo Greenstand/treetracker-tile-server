@@ -1,3 +1,10 @@
+## [4.36.11](https://github.com/Greenstand/treetracker-tile-server/compare/v4.36.10...v4.36.11) (2026-12-04)
+
+
+### Bug Fixes
+
+* **cache:** delete the in-flight entry of a query when it ends ([418c504](https://github.com/Greenstand/treetracker-tile-server/commit/418c504ec7d48a30cadeabdad98a33f0437ad728))
+
 ## [4.36.10](https://github.com/Greenstand/treetracker-tile-server/compare/v4.36.9...v4.36.10) (2026-12-04)
 
 
