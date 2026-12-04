@@ -1,3 +1,11 @@
+## [4.36.10](https://github.com/Greenstand/treetracker-tile-server/compare/v4.36.9...v4.36.10) (2026-12-04)
+
+
+### Bug Fixes
+
+* **cache:** cache the tile data, not the styled XML ([8f541d0](https://github.com/Greenstand/treetracker-tile-server/commit/8f541d01014a37c194f4ea3d2d9820cddabee8c9)), closes [#125](https://github.com/Greenstand/treetracker-tile-server/issues/125)
+* **cache:** insert the geojson into the icon template as plain text ([b062470](https://github.com/Greenstand/treetracker-tile-server/commit/b062470b05c5d5e34a8ce9f28b9513de6452c2cc))
+
 ## [4.36.9](https://github.com/Greenstand/treetracker-tile-server/compare/v4.36.8...v4.36.9) (2026-12-03)
 
 
