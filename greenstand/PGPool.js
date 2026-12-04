@@ -1,12 +1,21 @@
 const log = require("loglevel");
 const LRU = require("lru-cache");
 
+/**
+ * Gets the error or the result of a query.
+ * @callback FetchCallback
+ * @param {Error | null} err
+ * @param {any} result
+ * @returns {void}
+ */
+
 class PGPool{
   
   /*
    * Options:
    *  cacheSize: the size of the LRU cache
    *  cacheExpire: the time to expire
+   *  pool: the pg pool that runs the queries
    */
   constructor(options){
     this.options = {
@@ -16,45 +25,68 @@ class PGPool{
       maxAge: this.options.cacheExpire,
     });
     this.pool = this.options.pool;
-    this.queue = {
-    };
-    this.isFetching = {
-    };
+    /**
+     * sql -> the callbacks that wait for the query of that sql, while
+     * the query is in flight. The entry is deleted when the query ends,
+     * so that no sql stays in memory outside the LRU cache.
+     * @type {Map<string, FetchCallback[]>}
+     */
+    this.inFlight = new Map();
   }
 
+  /**
+   * The number of sql queries that run now.
+   * @returns {number}
+   */
+  get inFlightCount(){
+    return this.inFlight.size;
+  }
+
+  /*
+   * Runs the query of sql, or waits for it when it is in flight already,
+   * so that the requests for the same sql share one database query.
+   */
   fetch(sql, handleResult, callback){
     log.warn("fetch");
-    if(!this.queue[sql]){
-      this.queue[sql] = [];
-    }
-    this.queue[sql].push(callback);
-    if(this.isFetching[sql]){
+    const callbacks = this.inFlight.get(sql);
+    if(callbacks){
       log.warn("is fetching, queue");
-    }else{
-      this.isFetching[sql] = true;
-      const begin = Date.now();
-      this.pool.query({
-        text: sql,
-        values:[]
-      }).then(result => {
-        log.warn("get from db:%d, took time:%d", result.rows.length, Date.now() - begin);
-        const resultHandled = handleResult? handleResult(result):result;
-        while(this.queue[sql].length > 0){
-          const cb = this.queue[sql].pop();
-          cb(null, resultHandled);
-        }
-        this.cache.set(sql,resultHandled);
-        this.isFetching[sql] = false;
-        log.warn("fetch finished");
-      }).catch(e => {
-        log.error("get error when query db:", e);
-        this.isFetching[sql] = false;
-        while(this.queue[sql] && this.queue[sql].length > 0){
-          const cb = this.queue[sql].pop();
-          cb(e, null);
-        }
-      });
+      callbacks.push(callback);
+      return;
     }
+    this.inFlight.set(sql, [callback]);
+    const begin = Date.now();
+    this.pool.query({
+      text: sql,
+      values:[]
+    }).then(result => {
+      log.warn("get from db:%d, took time:%d", result.rows.length, Date.now() - begin);
+      const resultHandled = handleResult? handleResult(result):result;
+      this.cache.set(sql,resultHandled);
+      this.settleInFlight(sql, null, resultHandled);
+      log.warn("fetch finished");
+    }).catch(e => {
+      log.error("get error when query db:", e);
+      this.settleInFlight(sql, e, null);
+    });
+  }
+
+  /**
+   * Settles the requests that wait for the query of sql: deletes the
+   * in-flight entry, then gives the error or the result to each callback.
+   * @param {string} sql
+   * @param {Error | null} err
+   * @param {any} result
+   */
+  settleInFlight(sql, err, result){
+    const callbacks = this.inFlight.get(sql);
+    if(!callbacks){
+      // settled already: a throw after the requests got the result
+      // also reaches the catch in fetch
+      return;
+    }
+    this.inFlight.delete(sql);
+    callbacks.forEach(cb => cb(err, result));
   }
 
   /*

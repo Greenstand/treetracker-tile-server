@@ -1,6 +1,21 @@
 const PGPool = require("./PGPool");
 const log = require("loglevel");
 
+/**
+ * A fake query of the pg pool: the sql "fails" gets a database error,
+ * and each other sql gets one row with its own text.
+ * @param {number} delay the time of each query, in ms
+ */
+function fakeQuery(delay){
+  return jest.fn(async ({ text }) => {
+    await new Promise(res => { setTimeout(res, delay); });
+    if(text === "fails"){
+      throw new Error("database error");
+    }
+    return { rows: [{ value: text }] };
+  });
+}
+
 
 describe("PGPool", () => {
 
@@ -83,6 +98,55 @@ describe("PGPool", () => {
         }]);
       });
     await Promise.all([first, second]);
+  });
+
+  it("keeps no entry for a query after the query ends, with a result or with an error", async () => {
+    const pgPool = new PGPool({ pool: { query: fakeQuery(0) } });
+    const works = pgPool.getQuery("works");
+    const fails = pgPool.getQuery("fails");
+    const badResult = pgPool.getQuery("bad result", () => {
+      throw new Error("bad result");
+    });
+    const countWhileRunning = pgPool.inFlightCount;
+    await Promise.all([
+      expect(works).resolves.toEqual({ rows: [{ value: "works" }] }),
+      expect(fails).rejects.toThrow("database error"),
+      expect(badResult).rejects.toThrow("bad result"),
+    ]);
+    expect(countWhileRunning).toBe(3);
+    expect(pgPool.inFlightCount).toBe(0);
+  });
+
+  it("shares one database query between the requests for the same sql while it runs", async () => {
+    const query = fakeQuery(10);
+    const pgPool = new PGPool({ pool: { query } });
+    const results = await Promise.allSettled([
+      pgPool.getQuery("works"),
+      pgPool.getQuery("works"),
+      pgPool.getQuery("works"),
+      pgPool.getQuery("fails"),
+      pgPool.getQuery("fails"),
+      pgPool.getQuery("fails"),
+    ]);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(results.map(r => (r.status === "fulfilled" ? r.value : r.reason.message))).toEqual([
+      { rows: [{ value: "works" }] },
+      { rows: [{ value: "works" }] },
+      { rows: [{ value: "works" }] },
+      "database error",
+      "database error",
+      "database error",
+    ]);
+  });
+
+  it("runs the query again for a request that comes after an error", async () => {
+    const query = jest.fn()
+      .mockRejectedValueOnce(new Error("database error"))
+      .mockResolvedValueOnce({ rows: [] });
+    const pgPool = new PGPool({ pool: { query } });
+    await expect(pgPool.getQuery("sql")).rejects.toThrow("database error");
+    await expect(pgPool.getQuery("sql")).resolves.toEqual({ rows: [] });
+    expect(query).toHaveBeenCalledTimes(2);
   });
 
 });
