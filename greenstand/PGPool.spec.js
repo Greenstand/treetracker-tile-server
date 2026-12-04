@@ -1,6 +1,4 @@
-jest.mock("pg");
 const PGPool = require("./PGPool");
-const { Pool} = require('pg');
 const log = require("loglevel");
 
 
@@ -11,12 +9,10 @@ describe("PGPool", () => {
       .mockResolvedValue({
         rows: [],
       });
-    Pool.mockImplementation(() => ({
-      query,
-    }));
     const pgPool = new PGPool({
       cacheSize: 1,
       cacheExpire: 1000,
+      pool: { query },
     });
     const sql1 = "fake_sql1";
     const sql2 = "fake_sql2";
@@ -38,12 +34,12 @@ describe("PGPool", () => {
 
   });
 
-  it.only("the request queue", done => {
+  it("gives each sql its own result", async () => {
     const query1 = jest.fn();
     const query2 = jest.fn();
     const result1 = jest.fn();
     const query = jest.fn(async (q) => {
-      await new Promise(res => setTimeout(() => res(), 1000));
+      await new Promise(res => { setTimeout(res, 1000); });
       if(q.text === "fake_sql1"){
         log.warn("sql1");
         query1();
@@ -60,16 +56,14 @@ describe("PGPool", () => {
         throw new Error("not support");
       }
     });
-    Pool.mockImplementation(() => ({
-      query,
-    }));
     const pgPool = new PGPool({
       cacheSize: 2,
       cacheExpire: 1000,
+      pool: { query },
     });
     const sql1 = "fake_sql1";
     const sql2 = "fake_sql2";
-    pgPool.getQuery(sql1)
+    const first = pgPool.getQuery(sql1)
       .then(result => {
         log.warn("sql1 result");
         result1();
@@ -79,18 +73,16 @@ describe("PGPool", () => {
         }]);
       });
     //delay a while
-    new Promise(res => setTimeout(() => res(), 50))
-    .then(() => {
-      pgPool.getQuery(sql2)
-        .then(result => {
-          expect(result1).toHaveBeenCalled();
-          expect(query2).toHaveBeenCalled();
-          expect(result.rows).toMatchObject([{
-            value: "fake_result2",
-          }]);
-          done();
-        });
-    });
+    const second = new Promise(res => { setTimeout(res, 50); })
+      .then(() => pgPool.getQuery(sql2))
+      .then(result => {
+        expect(result1).toHaveBeenCalled();
+        expect(query2).toHaveBeenCalled();
+        expect(result.rows).toMatchObject([{
+          value: "fake_result2",
+        }]);
+      });
+    await Promise.all([first, second]);
   });
 
 });
