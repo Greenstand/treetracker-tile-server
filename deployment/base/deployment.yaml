@@ -54,6 +54,11 @@ spec:
               value: "6"
             - name: MAXIMUM_ZOOM_LEVEL_HANDLING_ZOOM_TARGET
               value: "6"
+            # TILE_CACHE_CONTROL sets the Cache-Control header of the tile answers
+            # (greenstand/app.js). An empty value sends no header. With this value,
+            # browsers keep a tile for up to 60 s. The production overlay sets 7200 s.
+            - name: TILE_CACHE_CONTROL
+              value: "max-age=60, s-maxage=172800, stale-while-revalidate=864000, stale-if-error=864000"
             - name: DB_URL
               valueFrom:
                 secretKeyRef:

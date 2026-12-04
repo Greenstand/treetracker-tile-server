@@ -7,6 +7,72 @@ const { Pool} = require('pg');
 const {Config} = require("./config");
 const { checkTileRequest } = require("./tileRequest");
 
+// The directives that TILE_CACHE_CONTROL accepts.
+const ALLOWED_CACHE_DIRECTIVES = [
+  "max-age",
+  "s-maxage",
+  "stale-while-revalidate",
+  "stale-if-error",
+];
+
+/**
+ * Reads the TILE_CACHE_CONTROL setting. An empty or missing setting gives no
+ * header. A valid value is a comma-separated list of the allowed directives.
+ * Each directive has a whole number of seconds and occurs at most once. Any
+ * other value stops the server at startup. Node refuses a value with a control
+ * character on each answer. Browser and CDN caches ignore a directive that
+ * they do not know or cannot read.
+ * @param {string | undefined} value
+ * @returns {string | undefined} the header value, or undefined for no header
+ */
+function readTileCacheControl(value) {
+  if (value === undefined || value === "") return undefined;
+  const names = value
+    .split(",")
+    .map((directive) => /^ *([a-z-]+)=\d+ *$/.exec(directive)?.[1]);
+  const valid =
+    names.every((name) => name !== undefined && ALLOWED_CACHE_DIRECTIVES.includes(name)) &&
+    new Set(names).size === names.length;
+  if (!valid) {
+    throw new Error(
+      `TILE_CACHE_CONTROL is not valid: ${JSON.stringify(value)}. Use a comma-separated list ` +
+        `of ${ALLOWED_CACHE_DIRECTIVES.join(", ")}, each with a whole number of seconds and ` +
+        "each at most once, or leave it empty for no header.",
+    );
+  }
+  return value;
+}
+
+// The server reads the setting once, at startup.
+const tileCacheControl = readTileCacheControl(process.env.TILE_CACHE_CONTROL);
+
+/**
+ * Gives the headers of a tile answer. Only an answer with a tile gets
+ * Cache-Control, because a cache can keep an error answer for the full cache
+ * time.
+ * @param {string} contentType
+ * @returns {Record<string, string>}
+ */
+function tileHeaders(contentType) {
+  return tileCacheControl === undefined
+    ? { "Content-Type": contentType }
+    : { "Content-Type": contentType, "Cache-Control": tileCacheControl };
+}
+
+/**
+ * Answers 500 with no error detail. It first removes the tile headers,
+ * because a handler can fail after it set them.
+ * @param {{
+ *   removeHeader(name: string): void,
+ *   status(code: number): { json(body: object): void },
+ * }} res the Express response
+ */
+function sendTileError(res) {
+  res.removeHeader("Cache-Control");
+  res.removeHeader("Content-Type");
+  res.status(500).json({ message: "Internal Server Error" });
+}
+
 
 const connectionString = process.env.DB_URL;
 const max = process.env.PG_POOL_SIZE && parseInt(process.env.PG_POOL_SIZE) || 10;
@@ -115,11 +181,11 @@ try{
     });
   });
   log.info("Render map took:", Date.now() - begin2, x,y,z,".png");
-  res.set({'Content-Type': 'image/png'});
+  res.set(tileHeaders("image/png"));
   res.end(buffer);
 }catch(e){
   log.error("got error in handler:", e);
-  res.status(500).json({ message: "Internal Server Error" });
+  sendTileError(res);
 }
 });
 
@@ -148,11 +214,11 @@ try{
     });
   });
   log.info("Render map took:", Date.now() - begin2, x,y,z,".grid");
-  res.set({'Content-Type': 'application/json'});
+  res.set(tileHeaders("application/json"));
   res.json(json);
 }catch(e){
   log.error("got error in handler:", e);
-  res.status(500).json({ message: "Internal Server Error" });
+  sendTileError(res);
 }
 });
 
@@ -174,11 +240,11 @@ app.get("/new/:z/:x/:y.png", checkTileRequest, async (req, res) => {
       });
     });
     log.info("Render map took:", Date.now() - begin2, x,y,z,".png");
-    res.set({'Content-Type': 'image/png'});
+    res.set(tileHeaders("image/png"));
     res.end(buffer);
   }catch(e){
     log.error("got error in handler:", e);
-    res.status(500).json({ message: "Internal Server Error" });
+    sendTileError(res);
   }
   });
   
@@ -207,11 +273,11 @@ app.get("/new/:z/:x/:y.png", checkTileRequest, async (req, res) => {
       });
     });
     log.info("Render map took:", Date.now() - begin2, x,y,z,".grid");
-    res.set({'Content-Type': 'application/json'});
+    res.set(tileHeaders("application/json"));
     res.json(json);
   }catch(e){
     log.error("got error in handler:", e);
-    res.status(500).json({ message: "Internal Server Error" });
+    sendTileError(res);
   }
   });
 

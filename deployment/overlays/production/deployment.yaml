@@ -49,6 +49,8 @@ spec:
               value: "15"
             - name: MAXIMUM_ZOOM_LEVEL_HANDLING_ZOOM_TARGET
               value: "6"
+            - name: TILE_CACHE_CONTROL
+              value: "max-age=7200, s-maxage=172800, stale-while-revalidate=864000, stale-if-error=864000"
             - name: DB_URL
               valueFrom:
                 secretKeyRef:
