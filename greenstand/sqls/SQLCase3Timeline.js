@@ -40,6 +40,9 @@ class SQLCase3Timeline extends SQLCase3{
         AND trees.time_created > ${literal(begin)} AND trees.time_created < ${literal(end)}
       `;
     }
+    if(this.userId){
+      result += "AND trees.planter_id = " + this.userId + " \n";
+    }
     return result;
   }
 
