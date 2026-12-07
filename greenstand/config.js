@@ -140,6 +140,11 @@ class Config {
       } else if (userid) {
         log.info("userid map always use global data set");
         return false;
+      } else if (timeline && Map.TIMELINE_TREE_CLUSTER_ZOOM_LEVELS.includes(zoomLevelInt)) {
+        // At these zoom levels, Map.js reads the trees table for a timeline
+        // map (SQLCase3Timeline), so the query uses the tile bounds.
+        log.info("timeline map with clusters from the trees use bounds");
+        return true;
       } else if (zoomLevelInt > parseInt(process.env.MAXIMUM_ZOOM_LEVEL_USING_GLOBAL_DATASET)) {
         log.info(`zoom level > ${process.env.MAXIMUM_ZOOM_LEVEL_USING_GLOBAL_DATASET} use bounds`);
         return true;

@@ -127,7 +127,7 @@ class Map{
         this.sql = new SQLCase2Timeline();
         this.sql.addTimeline(this.timeline);
         this.sql.setBounds(this.bounds);
-      } else if ([12, 13, 14, 15].includes(this.zoomLevel) ) {
+      } else if (Map.TIMELINE_TREE_CLUSTER_ZOOM_LEVELS.includes(this.zoomLevel) ) {
         this.sql = new SQLCase3Timeline();
         this.sql.setZoomLevel(this.zoomLevel);
         this.sql.setBounds(this.bounds);
@@ -194,5 +194,9 @@ class Map{
   }
   
 }
+
+// The zoom levels where a timeline map builds its clusters from the trees
+// table (SQLCase3Timeline). config.js gives these tiles the tile bounds.
+Map.TIMELINE_TREE_CLUSTER_ZOOM_LEVELS = [12, 13, 14, 15];
 
 module.exports = Map;
