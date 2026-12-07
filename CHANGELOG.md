@@ -1,3 +1,10 @@
+## [4.37.1](https://github.com/Greenstand/treetracker-tile-server/compare/v4.37.0...v4.37.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* use the tile bounds for the Timeline tiles at zoom 12 to 15 ([f8ff27f](https://github.com/Greenstand/treetracker-tile-server/commit/f8ff27f3f8d221f2dedd0e7216242b1860e485e1))
+
 # [4.37.0](https://github.com/Greenstand/treetracker-tile-server/compare/v4.36.11...v4.37.0) (2026-12-04)
 
 
