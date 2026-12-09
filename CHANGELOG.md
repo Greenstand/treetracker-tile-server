@@ -1,3 +1,10 @@
+# [4.38.0](https://github.com/Greenstand/treetracker-tile-server/compare/v4.37.1...v4.38.0) (2026-12-09)
+
+
+### Features
+
+* limit the maps that are built and rendered at the same time ([87f8e8a](https://github.com/Greenstand/treetracker-tile-server/commit/87f8e8af2df90dd5761888eb51bb1f883b3579a2))
+
 ## [4.37.1](https://github.com/Greenstand/treetracker-tile-server/compare/v4.37.0...v4.37.1) (2026-12-07)
 
 
