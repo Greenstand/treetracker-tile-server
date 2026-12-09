@@ -2,13 +2,37 @@
  * The HTTP behaviour of the tile routes. Only the 2 system boundaries are
  * stubs: the native Mapnik module and the PostgreSQL pool.
  */
+const http = require("http");
 const request = require("supertest");
 
 const SECRET = "secret detail from the database or Mapnik";
 
-// The switches of the Mapnik stub. mapFails: each map fails to build.
-// badOutput: each rendered tile is a value that the response cannot send.
-const mockMapnik = { mapFails: true, badOutput: false };
+// The switches and the records of the Mapnik stub. mapFails: each map fails
+// to build. renderFails: each render fails. encodeFails: each png and grid
+// encode fails. badOutput: each rendered tile is a value that the response cannot
+// send. holdRenders: each render waits until the test releases it.
+const mockMapnik = {
+  mapFails: true,
+  renderFails: false,
+  encodeFails: false,
+  badOutput: false,
+  holdRenders: false,
+  /** @type {Array<() => void>} the renders that wait for the test */
+  heldRenders: [],
+  /** the maps built (the calls of fromString) */
+  built: 0,
+  /** @type {Array<"build" | "clear">} the builds and the clear calls, in order */
+  events: [],
+  /** @type {string[] | undefined} the fields of the last grid render */
+  gridFields: undefined,
+  /** @type {Array<() => void>} called after each change of the records */
+  listeners: [],
+};
+
+/** Tells the waiting conditions of `until` that the Mapnik records changed. */
+function mockChanged() {
+  for (const listener of [...mockMapnik.listeners]) listener();
+}
 
 jest.mock(
   "../lib/mapnik",
@@ -24,11 +48,18 @@ jest.mock(
        * @param {(error: Error | null, map?: Map) => void} callback
        */
       fromString(_xml, _options, callback) {
+        mockMapnik.built += 1;
+        mockMapnik.events.push("build");
+        mockChanged();
         if (mockMapnik.mapFails) {
           callback(new Error(SECRET));
         } else {
           callback(null, this);
         }
+      }
+      clear() {
+        mockMapnik.events.push("clear");
+        mockChanged();
       }
       scale() {
         return 1;
@@ -45,7 +76,23 @@ jest.mock(
        */
       render(target, optionsOrCallback, callback) {
         const done = typeof optionsOrCallback === "function" ? optionsOrCallback : callback;
-        if (done) done(null, target);
+        if (typeof optionsOrCallback === "object") {
+          mockMapnik.gridFields = /** @type {{ fields: string[] }} */ (optionsOrCallback).fields;
+        }
+        const finish = () => {
+          if (!done) return;
+          if (mockMapnik.renderFails) {
+            done(new Error(SECRET), target);
+          } else {
+            done(null, target);
+          }
+        };
+        if (mockMapnik.holdRenders) {
+          mockMapnik.heldRenders.push(finish);
+          mockChanged();
+        } else {
+          finish();
+        }
       }
     }
     class Image {
@@ -54,6 +101,10 @@ jest.mock(
        * @param {(error: Error | null, buffer: Buffer) => void} callback
        */
       encode(_format, callback) {
+        if (mockMapnik.encodeFails) {
+          callback(new Error(SECRET), Buffer.from(""));
+          return;
+        }
         // badOutput: a number, which the response cannot send.
         /** @type {unknown} */
         const output = mockMapnik.badOutput ? 1 : Buffer.from("png");
@@ -62,6 +113,7 @@ jest.mock(
     }
     class Grid {
       encodeSync() {
+        if (mockMapnik.encodeFails) throw new Error(SECRET);
         return { grid: [], keys: [], data: mockMapnik.badOutput ? { id: BigInt(1) } : {} };
       }
     }
@@ -92,6 +144,14 @@ jest.mock(
 /** @type {string[]} */
 const mockQueries = [];
 
+// The switch and the record of the pool stub. holdQueries: each query waits
+// until the test releases it.
+const mockPg = {
+  holdQueries: false,
+  /** @type {Array<() => void>} the queries that wait for the test */
+  heldQueries: [],
+};
+
 jest.mock("pg", () => {
   const actual = jest.requireActual("pg");
   class Pool {
@@ -101,6 +161,12 @@ jest.mock("pg", () => {
      */
     async query(query) {
       mockQueries.push(typeof query === "string" ? query : query.text);
+      if (mockPg.holdQueries) {
+        await new Promise((resolve) => {
+          mockPg.heldQueries.push(() => resolve(undefined));
+          mockChanged();
+        });
+      }
       return { rows: [] };
     }
   }
@@ -108,18 +174,52 @@ jest.mock("pg", () => {
 });
 
 /**
- * Loads a new copy of the app module with the given TILE_CACHE_CONTROL value
- * (undefined: the setting is not set).
- * @param {string | undefined} cacheControl
- * @returns {import("http").RequestListener}
+ * The settings of the app that the tests set (undefined: not set).
+ * @typedef {object} Settings
+ * @property {string} [TILE_CACHE_CONTROL]
+ * @property {string} [MAXIMUM_CONCURRENT_RENDERS]
+ * @property {string} [MAXIMUM_RENDER_WAIT_MS]
  */
-function loadApp(cacheControl) {
-  const saved = process.env.TILE_CACHE_CONTROL;
-  if (cacheControl === undefined) {
+
+/**
+ * Sets the settings of the app in the environment, and returns the values
+ * that were there before.
+ * @param {Settings} settings
+ * @returns {Settings}
+ */
+function setEnvironment(settings) {
+  const saved = {
+    TILE_CACHE_CONTROL: process.env.TILE_CACHE_CONTROL,
+    MAXIMUM_CONCURRENT_RENDERS: process.env.MAXIMUM_CONCURRENT_RENDERS,
+    MAXIMUM_RENDER_WAIT_MS: process.env.MAXIMUM_RENDER_WAIT_MS,
+  };
+  if (settings.TILE_CACHE_CONTROL === undefined) {
     delete process.env.TILE_CACHE_CONTROL;
   } else {
-    process.env.TILE_CACHE_CONTROL = cacheControl;
+    process.env.TILE_CACHE_CONTROL = settings.TILE_CACHE_CONTROL;
   }
+  if (settings.MAXIMUM_CONCURRENT_RENDERS === undefined) {
+    delete process.env.MAXIMUM_CONCURRENT_RENDERS;
+  } else {
+    process.env.MAXIMUM_CONCURRENT_RENDERS = settings.MAXIMUM_CONCURRENT_RENDERS;
+  }
+  if (settings.MAXIMUM_RENDER_WAIT_MS === undefined) {
+    delete process.env.MAXIMUM_RENDER_WAIT_MS;
+  } else {
+    process.env.MAXIMUM_RENDER_WAIT_MS = settings.MAXIMUM_RENDER_WAIT_MS;
+  }
+  return saved;
+}
+
+/**
+ * Loads a new copy of the app module with the given TILE_CACHE_CONTROL value
+ * and render limit settings (undefined: the setting is not set).
+ * @param {string | undefined} cacheControl
+ * @param {Omit<Settings, "TILE_CACHE_CONTROL">} [settings]
+ * @returns {import("http").RequestListener}
+ */
+function loadApp(cacheControl, settings = {}) {
+  const saved = setEnvironment({ ...settings, TILE_CACHE_CONTROL: cacheControl });
   try {
     /** @type {import("http").RequestListener | undefined} */
     let app;
@@ -129,12 +229,134 @@ function loadApp(cacheControl) {
     if (!app) throw new Error("the app did not load");
     return app;
   } finally {
-    if (saved === undefined) {
-      delete process.env.TILE_CACHE_CONTROL;
-    } else {
-      process.env.TILE_CACHE_CONTROL = saved;
-    }
+    setEnvironment(saved);
   }
+}
+
+/**
+ * @typedef {object} Answer
+ * @property {number | undefined} status
+ * @property {import("http").IncomingHttpHeaders} headers
+ * @property {string} text
+ */
+
+/**
+ * @typedef {object} Client
+ * @property {Promise<Answer>} answer the answer of the server
+ * @property {() => void} close closes the connection before the answer
+ */
+
+/**
+ * @typedef {object} Server
+ * @property {(path: string) => Client} get sends a GET request
+ * @property {() => Promise<void>} close stops the server and its connections,
+ *   and waits until each client has its answer or its error
+ */
+
+/**
+ * Starts a local server for the app. Each request gets its own connection,
+ * so a test can close one client and keep the others.
+ * @param {import("http").RequestListener} app
+ * @returns {Promise<Server>}
+ */
+async function startServer(app) {
+  const server = http.createServer(app);
+  /** @type {Set<import("net").Socket>} */
+  const sockets = new Set();
+  /** @type {Promise<unknown>[]} */
+  const settled = [];
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  await new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve(undefined));
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("the server has no port");
+  return {
+    get(path) {
+      const clientRequest = http.get({ host: "127.0.0.1", port: address.port, path, agent: false });
+      /** @type {Promise<Answer>} */
+      const answer = new Promise((resolve, reject) => {
+        clientRequest.on("response", (response) => {
+          /** @type {Buffer[]} */
+          const chunks = [];
+          response.on("data", (chunk) => chunks.push(chunk));
+          response.on("end", () =>
+            resolve({
+              status: response.statusCode,
+              headers: response.headers,
+              text: Buffer.concat(chunks).toString(),
+            }),
+          );
+        });
+        clientRequest.on("error", reject);
+      });
+      // A client that the test closes has no answer. The test awaits only
+      // the answers that it expects.
+      settled.push(answer.catch(() => undefined));
+      return { answer, close: () => clientRequest.destroy() };
+    },
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => {
+        server.close(() => resolve(undefined));
+      });
+      await Promise.all(settled);
+    },
+  };
+}
+
+/**
+ * Resolves when the condition holds. It checks the condition now and after
+ * each change of the Mapnik and pool stub records.
+ * @param {() => boolean} condition
+ * @returns {Promise<void>}
+ */
+function until(condition) {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (!condition()) return;
+      mockMapnik.listeners.splice(mockMapnik.listeners.indexOf(check), 1);
+      resolve();
+    };
+    mockMapnik.listeners.push(check);
+    check();
+  });
+}
+
+// The real timer function, also when a test uses fake timers.
+const realSetTimeout = setTimeout;
+
+/**
+ * Gives the requests in flight time to reach their map work. A request that
+ * is free to build its map does it in less time. With a correct limit a test
+ * passes with any time; a short time can only hide a defect.
+ * @returns {Promise<void>}
+ */
+function settle() {
+  return new Promise((resolve) => {
+    realSetTimeout(resolve, 100);
+  });
+}
+
+/** Lets all held queries end. */
+function releaseQueries() {
+  for (const finish of mockPg.heldQueries.splice(0)) finish();
+}
+
+/** Ends the hold: the held renders end, and later renders do not wait. */
+function releaseAllRenders() {
+  mockMapnik.holdRenders = false;
+  while (mockMapnik.heldRenders.length > 0) releaseRender();
+}
+
+/** Lets the oldest held render end. */
+function releaseRender() {
+  const finish = mockMapnik.heldRenders.shift();
+  if (!finish) throw new Error("no render waits");
+  finish();
 }
 
 const routes = [
@@ -159,6 +381,25 @@ describe("tile routes", () => {
     expect(response.status).toBe(500);
     expect(response.body).toEqual({ message: "Internal Server Error" });
     expect(response.text).not.toContain(SECRET);
+  });
+});
+
+describe("the fields of a grid tile", () => {
+  beforeEach(() => {
+    mockMapnik.mapFails = false;
+    mockMapnik.badOutput = false;
+    mockMapnik.gridFields = undefined;
+  });
+
+  it.each([
+    ["/9/256/255.grid.json", ["id", "latlon", "count", "type", "zoom_to"]],
+    ["/new/9/256/255.grid.json", ["id", "latlon", "count", "type", "zoom_to"]],
+    ["/10/512/511.grid.json", ["id", "latlon", "count", "type"]],
+    ["/new/10/512/511.grid.json", ["id", "latlon", "count", "type"]],
+  ])("%s asks Mapnik for %p", async (route, fields) => {
+    const response = await request(loadApp(undefined)).get(`${route}?icon=ptk-b`);
+    expect(response.status).toBe(200);
+    expect(mockMapnik.gridFields).toEqual(fields);
   });
 });
 
@@ -313,6 +554,320 @@ describe("the tile bounds in the SQL of a tile", () => {
       const sql = await tileSql(`/${z}/${x}/${y}.png${query}`);
       const nextSql = await tileSql(`/${z}/${x - 1}/${y}.png${query}`);
       expect(nextSql).toBe(sql);
+    });
+  });
+});
+
+describe("the render limit", () => {
+  /** @type {Server[]} */
+  const servers = [];
+
+  beforeEach(() => {
+    mockMapnik.mapFails = false;
+    mockMapnik.renderFails = false;
+    mockMapnik.encodeFails = false;
+    mockMapnik.badOutput = false;
+    mockMapnik.holdRenders = true;
+    mockMapnik.heldRenders.length = 0;
+    mockMapnik.built = 0;
+    mockMapnik.events.length = 0;
+    mockQueries.length = 0;
+    mockPg.holdQueries = false;
+    mockPg.heldQueries.length = 0;
+  });
+
+  afterEach(async () => {
+    jest.useRealTimers();
+    mockPg.holdQueries = false;
+    releaseQueries();
+    releaseAllRenders();
+    await Promise.all(servers.splice(0).map((server) => server.close()));
+  });
+
+  /**
+   * Starts a local server for a new copy of the app with these settings and
+   * a TILE_CACHE_CONTROL value.
+   * @param {Omit<Settings, "TILE_CACHE_CONTROL">} settings
+   * @returns {Promise<Server>}
+   */
+  async function serve(settings) {
+    const server = await startServer(loadApp(CACHE_CONTROL, settings));
+    servers.push(server);
+    return server;
+  }
+
+  it("builds at most MAXIMUM_CONCURRENT_RENDERS maps at once for the 4 tile routes", async () => {
+    const server = await serve({ MAXIMUM_CONCURRENT_RENDERS: "3" });
+    const answers = routes.map((route) => server.get(`${route}?icon=ptk-b`).answer);
+    await until(() => mockMapnik.built === 3);
+    await settle();
+    expect(mockMapnik.built).toBe(3);
+
+    releaseAllRenders();
+    const statuses = (await Promise.all(answers)).map((answer) => answer.status);
+    expect(statuses).toEqual([200, 200, 200, 200]);
+  });
+
+  it("builds the map of a waiting request when a render ends", async () => {
+    const server = await serve({ MAXIMUM_CONCURRENT_RENDERS: "3" });
+    const answers = routes.map((route) => server.get(`${route}?icon=ptk-b`).answer);
+    await until(() => mockMapnik.built === 3);
+    await settle();
+
+    releaseRender();
+    await until(() => mockMapnik.built === 4);
+    // The 2 other renders still run.
+    expect(mockMapnik.heldRenders).toHaveLength(2);
+
+    releaseAllRenders();
+    const statuses = (await Promise.all(answers)).map((answer) => answer.status);
+    expect(statuses).toEqual([200, 200, 200, 200]);
+  });
+
+  it.each(routes)("%s clears each map before the next request builds its map", async (route) => {
+    const server = await serve({ MAXIMUM_CONCURRENT_RENDERS: "1" });
+    const first = server.get(`${route}?icon=ptk-b`).answer;
+    await until(() => mockMapnik.heldRenders.length === 1);
+    const second = server.get(`${route}?icon=ptk-b`).answer;
+    await settle();
+
+    releaseRender();
+    await until(() => mockMapnik.heldRenders.length === 1);
+    releaseRender();
+    expect((await first).status).toBe(200);
+    expect((await second).status).toBe(200);
+    expect(mockMapnik.events).toEqual(["build", "clear", "build", "clear"]);
+  });
+
+  it("gets the data of a waiting request while the maps of other requests render", async () => {
+    const server = await serve({ MAXIMUM_CONCURRENT_RENDERS: "1" });
+    const first = server.get("/10/512/511.png?icon=ptk-b").answer;
+    await until(() => mockMapnik.heldRenders.length === 1);
+    const queriesOfFirst = mockQueries.length;
+    const second = server.get("/11/1024/1023.png?icon=ptk-b").answer;
+    await settle();
+    expect(mockQueries.length).toBeGreaterThan(queriesOfFirst);
+    expect(mockMapnik.built).toBe(1);
+
+    releaseAllRenders();
+    expect((await first).status).toBe(200);
+    expect((await second).status).toBe(200);
+  });
+
+  it("builds no map for a waiting request whose client closes", async () => {
+    const server = await serve({ MAXIMUM_CONCURRENT_RENDERS: "1" });
+    const first = server.get("/10/512/511.png?icon=ptk-b").answer;
+    await until(() => mockMapnik.heldRenders.length === 1);
+    const closing = server.get("/11/1024/1023.png?icon=ptk-b");
+    await settle();
+    closing.close();
+    await settle();
+
+    releaseAllRenders();
+    expect((await first).status).toBe(200);
+    const next = server.get("/12/2048/2047.png?icon=ptk-b").answer;
+    expect((await next).status).toBe(200);
+    expect(mockMapnik.built).toBe(2);
+  });
+
+  it("builds no map for a request whose client closes while it gets its data", async () => {
+    const server = await serve({ MAXIMUM_CONCURRENT_RENDERS: "1" });
+    mockPg.holdQueries = true;
+    const closing = server.get("/10/512/511.png?icon=ptk-b");
+    await until(() => mockPg.heldQueries.length > 0);
+    closing.close();
+    await settle();
+    mockPg.holdQueries = false;
+    releaseQueries();
+    await settle();
+    expect(mockMapnik.built).toBe(0);
+
+    mockMapnik.holdRenders = false;
+    const next = server.get("/11/1024/1023.png?icon=ptk-b").answer;
+    expect((await next).status).toBe(200);
+    expect(mockMapnik.built).toBe(1);
+  });
+
+  it("keeps the place of a render whose client closes until the render ends", async () => {
+    const server = await serve({ MAXIMUM_CONCURRENT_RENDERS: "1" });
+    const closing = server.get("/10/512/511.png?icon=ptk-b");
+    await until(() => mockMapnik.heldRenders.length === 1);
+    closing.close();
+    await settle();
+    const next = server.get("/11/1024/1023.png?icon=ptk-b").answer;
+    await settle();
+    expect(mockMapnik.built).toBe(1);
+
+    releaseAllRenders();
+    expect((await next).status).toBe(200);
+    expect(mockMapnik.events).toEqual(["build", "clear", "build", "clear"]);
+  });
+
+  it.each(routes)("%s answers 503 with no map when the wait limit ends", async (route) => {
+    const server = await serve({ MAXIMUM_CONCURRENT_RENDERS: "1", MAXIMUM_RENDER_WAIT_MS: "1000" });
+    jest.useFakeTimers("modern");
+    const first = server.get(`${route}?icon=ptk-b`).answer;
+    await until(() => mockMapnik.heldRenders.length === 1);
+    const refused = server.get(`${route}?icon=ptk-b`).answer;
+    await settle();
+    jest.advanceTimersByTime(1000);
+
+    const answer = await refused;
+    expect(answer.status).toBe(503);
+    expect(answer.headers["retry-after"]).toBe("10");
+    expect(answer.headers).not.toHaveProperty("cache-control");
+    expect(JSON.parse(answer.text)).toEqual({ message: "Service Unavailable" });
+    expect(mockMapnik.built).toBe(1);
+
+    releaseAllRenders();
+    expect((await first).status).toBe(200);
+  });
+
+  it("never refuses a request that finds a free place, also after a slow data fetch", async () => {
+    const server = await serve({ MAXIMUM_CONCURRENT_RENDERS: "1", MAXIMUM_RENDER_WAIT_MS: "1000" });
+    jest.useFakeTimers("modern");
+    mockMapnik.holdRenders = false;
+    mockPg.holdQueries = true;
+    const slow = server.get("/10/512/511.png?icon=ptk-b").answer;
+    await until(() => mockPg.heldQueries.length > 0);
+    jest.advanceTimersByTime(5000);
+    mockPg.holdQueries = false;
+    releaseQueries();
+
+    expect((await slow).status).toBe(200);
+    expect(mockMapnik.built).toBe(1);
+  });
+
+  describe.each([
+    ["not set", undefined],
+    ["empty", ""],
+  ])("when the settings are %s", (_case, value) => {
+    it("builds at most 4 maps at once", async () => {
+      const server = await serve({ MAXIMUM_CONCURRENT_RENDERS: value });
+      const answers = [...routes, "/11/1024/1023.png"].map(
+        (route) => server.get(`${route}?icon=ptk-b`).answer,
+      );
+      await until(() => mockMapnik.built === 4);
+      await settle();
+      expect(mockMapnik.built).toBe(4);
+
+      releaseAllRenders();
+      const statuses = (await Promise.all(answers)).map((answer) => answer.status);
+      expect(statuses).toEqual([200, 200, 200, 200, 200]);
+    });
+
+    it("answers 503 when a request waited 20000 ms", async () => {
+      const server = await serve({
+        MAXIMUM_CONCURRENT_RENDERS: "1",
+        MAXIMUM_RENDER_WAIT_MS: value,
+      });
+      jest.useFakeTimers("modern");
+      const first = server.get("/10/512/511.png?icon=ptk-b").answer;
+      await until(() => mockMapnik.heldRenders.length === 1);
+      let answered = false;
+      const refused = server.get("/11/1024/1023.png?icon=ptk-b").answer;
+      refused
+        .finally(() => {
+          answered = true;
+        })
+        .catch(() => undefined);
+      await settle();
+      jest.advanceTimersByTime(19999);
+      await settle();
+      expect(answered).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect((await refused).status).toBe(503);
+
+      releaseAllRenders();
+      expect((await first).status).toBe(200);
+    });
+  });
+
+  describe.each([
+    [
+      "MAXIMUM_CONCURRENT_RENDERS",
+      (/** @type {string} */ value) => ({ MAXIMUM_CONCURRENT_RENDERS: value }),
+      /^MAXIMUM_CONCURRENT_RENDERS is not valid/,
+    ],
+    [
+      "MAXIMUM_RENDER_WAIT_MS",
+      (/** @type {string} */ value) => ({ MAXIMUM_RENDER_WAIT_MS: value }),
+      /^MAXIMUM_RENDER_WAIT_MS is not valid/,
+    ],
+  ])("%s", (_name, settingsOf, message) => {
+    it.each([
+      ["0", "0"],
+      ["a negative number", "-1"],
+      ["a fraction", "1.5"],
+      ["a word", "abc"],
+      ["a number and a word", "4abc"],
+    ])("stops the server at startup when it is %s", (_case, value) => {
+      expect(() => loadApp(undefined, settingsOf(value))).toThrow(message);
+    });
+  });
+
+  // Node fires a timer with a longer time at once.
+  it("stops the server at startup when MAXIMUM_RENDER_WAIT_MS is above 2147483647", () => {
+    expect(() => loadApp(undefined, { MAXIMUM_RENDER_WAIT_MS: "2147483648" })).toThrow(
+      /^MAXIMUM_RENDER_WAIT_MS is not valid/,
+    );
+  });
+
+  it("answers 503 at once when the data took longer than the wait limit and no place is free", async () => {
+    const server = await serve({ MAXIMUM_CONCURRENT_RENDERS: "1", MAXIMUM_RENDER_WAIT_MS: "1000" });
+    jest.useFakeTimers("modern");
+    const first = server.get("/10/512/511.png?icon=ptk-b").answer;
+    await until(() => mockMapnik.heldRenders.length === 1);
+    mockPg.holdQueries = true;
+    const refused = server.get("/11/1024/1023.png?icon=ptk-b").answer;
+    await until(() => mockPg.heldQueries.length > 0);
+    jest.advanceTimersByTime(5000);
+    mockPg.holdQueries = false;
+    releaseQueries();
+
+    expect((await refused).status).toBe(503);
+    expect(mockMapnik.built).toBe(1);
+    releaseAllRenders();
+    expect((await first).status).toBe(200);
+  });
+
+  // Mapnik calls the render callback later, outside the promise of the handler.
+  it.each(["/10/512/511.grid.json", "/new/10/512/511.grid.json"])(
+    "%s clears the map and frees its place when the grid encode fails",
+    async (route) => {
+      mockMapnik.encodeFails = true;
+      const server = await serve({ MAXIMUM_CONCURRENT_RENDERS: "1" });
+      const answers = [server.get(`${route}?icon=ptk-b`), server.get(`${route}?icon=ptk-b`)];
+      await until(() => mockMapnik.heldRenders.length === 1);
+      releaseRender();
+      await until(() => mockMapnik.heldRenders.length === 1);
+      releaseRender();
+
+      const statuses = (await Promise.all(answers.map((client) => client.answer))).map(
+        (answer) => answer.status,
+      );
+      expect(statuses).toEqual([500, 500]);
+      expect(mockMapnik.events).toEqual(["build", "clear", "build", "clear"]);
+    },
+  );
+
+  describe.each([
+    ["the map fails to build", "mapFails", routes],
+    ["the render fails", "renderFails", routes],
+    ["the png encode fails", "encodeFails", ["/10/512/511.png", "/new/10/512/511.png"]],
+  ])("when %s", (_case, failure, failureRoutes) => {
+    it.each(failureRoutes)("%s clears the map and frees its place", async (route) => {
+      mockMapnik.holdRenders = false;
+      if (failure === "mapFails") mockMapnik.mapFails = true;
+      if (failure === "renderFails") mockMapnik.renderFails = true;
+      if (failure === "encodeFails") mockMapnik.encodeFails = true;
+      const server = await serve({ MAXIMUM_CONCURRENT_RENDERS: "1" });
+      const answers = [server.get(`${route}?icon=ptk-b`), server.get(`${route}?icon=ptk-b`)];
+      const statuses = (await Promise.all(answers.map((client) => client.answer))).map(
+        (answer) => answer.status,
+      );
+      expect(statuses).toEqual([500, 500]);
+      expect(mockMapnik.events).toEqual(["build", "clear", "build", "clear"]);
     });
   });
 });

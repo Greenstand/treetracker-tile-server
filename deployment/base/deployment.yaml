@@ -59,6 +59,18 @@ spec:
             # browsers keep a tile for up to 60 s. The production overlay sets 7200 s.
             - name: TILE_CACHE_CONTROL
               value: "max-age=60, s-maxage=172800, stale-while-revalidate=864000, stale-if-error=864000"
+            # MAXIMUM_CONCURRENT_RENDERS is the render limit (greenstand/renderLimit.js):
+            # at most this many maps are built and rendered at the same time in a pod,
+            # for all tile routes together. Other tile requests wait in a queue for a
+            # free place. A whole number of 1 or more; an empty value gives the default 4.
+            - name: MAXIMUM_CONCURRENT_RENDERS
+              value: "4"
+            # MAXIMUM_RENDER_WAIT_MS is the longest time in milliseconds from the start
+            # of a tile request until it gets a place under the render limit. A request
+            # that still waits then gets 503 with Retry-After. A whole number from 1 to
+            # 2147483647; an empty value gives the default 20000.
+            - name: MAXIMUM_RENDER_WAIT_MS
+              value: "20000"
             - name: DB_URL
               valueFrom:
                 secretKeyRef:
