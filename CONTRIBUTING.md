@@ -31,6 +31,14 @@ can_not_reach_code();
 // LCOV_EXCL_END
 ```
 
+## Code scanning
+
+The workflow "CodeQL" (`.github/workflows/codeql.yml`) scans the JavaScript code, the C++ code, the Python code and the workflow files with the default CodeQL queries. CodeQL follows the data through the code, for example from a URL value to a database query or to raw HTML. The workflow runs on each PR to `master`, on `master` after each merge, each week, and by hand. Each language has its own job, for example "Analyze (javascript-typescript)". Each job takes less than 2 minutes. A job fails only when the analysis cannot run; its log shows why.
+
+- **On a PR:** GitHub adds the check "Code scanning results / CodeQL" after the "Analyze" jobs. It fails on a new alert of severity error, critical or high on a line that the PR added or changed. Each new alert shows as a note on its line in the **Files changed** tab. The note names the rule and links to its help. Change the code so that the outside value cannot reach the risky place, or explain in the PR why the alert is wrong. An old alert on a line that the PR did not change does not show on the PR. The check does not block a merge.
+- **The first PR of a new contributor:** its workflow runs wait until a maintainer approves them.
+- **For maintainers:** the alerts are in the "Security and quality" tab (Code scanning). Only people with write access can see that list; anyone can see the notes on a PR. To dismiss a false alert, open it in that tab, click **Dismiss alert**, and give the reason. Do not post the details of an alert in a public issue or comment: report a real vulnerability privately with the button **Report a vulnerability** in the same tab. To start a scan by hand: the Actions tab (workflow "CodeQL", button "Run workflow"), or `gh workflow run codeql.yml --ref master -R Greenstand/treetracker-tile-server`.
+
 ## Developing / Pre-release
 
 Create a milestone for the next release on github. If all anticipated changes are back compatible then a `patch` release is in order. If minor API changes are needed then a `minor` release is in order. And a `major` bump is warranted if a new Mapnik major version is dependent upon or major API changes are needed.

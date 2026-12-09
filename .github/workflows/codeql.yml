@@ -1,0 +1,81 @@
+# Code scanning with CodeQL: a static analysis that follows the data through
+# the code, from a source (for example a URL parameter) to a sink (for example
+# a database query or raw HTML). It scans the JavaScript code, the C++ code,
+# the Python code and the workflow files. The results go to the "Security and
+# quality" tab, and GitHub shows the new alerts of a PR on the changed lines.
+# CONTRIBUTING.md explains the check.
+
+name: CodeQL
+
+# - pull_request: the changes of each PR to master.
+# - push: master after each merge. A PR compares its alerts with the last
+#   analysis of master.
+# - schedule: each week, so that new CodeQL queries also check code that did
+#   not change.
+# - workflow_dispatch: by hand, in the Actions tab or with
+#   "gh workflow run codeql.yml --ref master".
+on:
+  pull_request:
+    branches:
+      - master
+  push:
+    branches:
+      - master
+  schedule:
+    # Monday 05:37 UTC. Not at the full hour: GitHub can delay runs at that time.
+    - cron: '37 5 * * 1'
+  workflow_dispatch:
+
+# read-only token by default; the job adds only what the upload needs
+permissions:
+  contents: read
+
+# A new run for a pull request stops the older run of the same pull request.
+# A run on master has no pull request number. It gets its own group, so no run
+# stops it.
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    # Without a limit, a job that hangs uses a runner for 6 hours.
+    timeout-minutes: 15
+    permissions:
+      contents: read # the checkout
+      # A PR from a fork gets a read-only token, but GitHub accepts the upload
+      # of a pull_request run.
+      security-events: write # the upload of the results to code scanning
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # The default query suite. "none": CodeQL reads the files and runs no
+        # build and no code of the repo, also for C++. The checkout does not
+        # get the submodules in deps/, so CodeQL does not scan them.
+        include:
+          - language: actions
+          - language: c-cpp
+          - language: javascript-typescript
+          - language: python
+
+    steps:
+      # https://github.com/actions/checkout
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # https://github.com/github/codeql-action
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+
+      - name: Run the CodeQL analysis
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:${{ matrix.language }}
