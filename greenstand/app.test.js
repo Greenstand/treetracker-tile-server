@@ -144,10 +144,11 @@ jest.mock(
 /** @type {string[]} */
 const mockQueries = [];
 
-// The switch and the record of the pool stub. holdQueries: each query waits
-// until the test releases it.
+// The switches and the record of the pool stub. holdQueries: each query
+// waits until the test releases it. queryFails: each query fails.
 const mockPg = {
   holdQueries: false,
+  queryFails: false,
   /** @type {Array<() => void>} the queries that wait for the test */
   heldQueries: [],
 };
@@ -167,6 +168,7 @@ jest.mock("pg", () => {
           mockChanged();
         });
       }
+      if (mockPg.queryFails) throw new Error(SECRET);
       return { rows: [] };
     }
   }
@@ -381,6 +383,27 @@ describe("tile routes", () => {
     expect(response.status).toBe(500);
     expect(response.body).toEqual({ message: "Internal Server Error" });
     expect(response.text).not.toContain(SECRET);
+  });
+});
+
+describe("a tile data error", () => {
+  beforeEach(() => {
+    mockMapnik.mapFails = false;
+    mockMapnik.badOutput = false;
+    mockMapnik.built = 0;
+    mockPg.queryFails = true;
+  });
+
+  afterEach(() => {
+    mockPg.queryFails = false;
+  });
+
+  it.each(routes)("%s answers 500 with no error detail and builds no map", async (route) => {
+    const response = await request(loadApp(undefined)).get(`${route}?icon=ptk-b`);
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ message: "Internal Server Error" });
+    expect(response.text).not.toContain(SECRET);
+    expect(mockMapnik.built).toBe(0);
   });
 });
 
