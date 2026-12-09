@@ -1,107 +1,155 @@
+# This workflow runs on each push to a release branch. It follows
+# dev-build-release.yaml of treetracker-web-map-client, with the changes that
+# this repo needs.
+# The job "Release" runs semantic-release. The jobs "Build and Push Docker
+# Image" and "Deploy to dev" run only for a release. A push with no release
+# (for example a ci, docs, test, or chore commit) builds no image and deploys
+# nothing. So the image of a version never changes, and dev runs the code and
+# the manifests of a version tag. A change only to deployment/ needs a commit
+# type that makes a release, for example fix.
+# When a job fails, use "Re-run failed jobs". A re-run of the job "Release"
+# finds the version tag of an earlier run of the same commit, so the build and
+# the deploy still run. A re-run of an older run deploys its older version.
+
 name: Tile Server CI/CD
 
 on:
   push:
+    # Only the release branches. Keep this list the same as the branches of
+    # .releaserc.
     branches:
       - master
       - next
 
-env: 
-  project-directory: ./
+# One run at a time for each branch, so two releases never run at the same
+# time. A new push waits until the run before it ends. A newer push replaces a
+# waiting run, and its release then includes the commits of both pushes.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# read-only token by default; a job adds write access only when it needs it
+permissions:
+  contents: read
 
 jobs:
-
-  build:
-    name: Release and Build
+  release:
+    name: Release
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # semantic-release pushes the release commit and the version tag, creates
+    # the GitHub release, and comments on the released issues and pull
+    # requests.
+    permissions:
+      contents: write # the release commit, the version tag and the GitHub release
+      issues: write # the comments on the released issues
+      pull-requests: write # the comments on the released pull requests
     if: |
       !contains(github.event.head_commit.message, 'skip-ci') &&
-      github.event_name == 'push' &&
       github.repository == 'Greenstand/treetracker-tile-server'
     steps:
-    - uses: actions/checkout@v2
-    - name: Use Node.js 18.x
-      uses: actions/setup-node@v1
-      with:
-        node-version: '18.x'
-    - run: npm i -g semantic-release @semantic-release/{git,exec,changelog}
-    - run: semantic-release
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-#   - name: install c++ compiler
-#      run: sudo apt install build-essential
-#    - name: install zlib
-#      run: sudo apt-get install zlib1g-dev
-#    - name: build for mapnik
-#      run: make release_base
-#      working-directory: ${{ env.project-directory }}
-    - name: get-npm-version
-      id: package-version
-      uses: martinbeentjes/npm-get-version-action@master
-      with:
-        path: ./
-    - name: Set up QEMU
-      uses: docker/setup-qemu-action@v1
-    - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v1
-    - name: Login to DockerHub
-      uses: docker/login-action@v1 
-      with:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
-    - name: Build snapshot with git sha and push on merge
-      id: docker_build_snapshot_merge
-      uses: docker/build-push-action@v2
-      with:
-        context: ./
-        file: ./Dockerfile
-        push: true
-        tags: greenstand/treetracker-map-tile-server:${{ steps.package-version.outputs.current-version }}
-    - shell: bash
-      run: |
-        echo '${{ steps.package-version.outputs.current-version }}' > image-tag
-    - name: persist tag name
-      uses: actions/upload-artifact@v4
-      with:
-        name: image-tag-${{github.sha}}
-        path: image-tag
+      # The pushed commit. When the branch already has a newer commit,
+      # semantic-release makes no release here, and the run of the newer
+      # commit releases. When the newer commit arrives during this run, the
+      # push of the release commit fails, and the run of the newer commit
+      # releases. The git config keeps no token: semantic-release pushes with
+      # GITHUB_TOKEN of its own step.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Use Node.js 20.x
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20.x'
+      # semantic-release needs no project packages: the package is private, so
+      # the npm plugin publishes nothing. .releaserc also uses the plugins git
+      # and changelog, which semantic-release does not include.
+      - name: Install semantic-release
+        run: npm install --global --no-fund --no-audit semantic-release@24.2.9 @semantic-release/git@10.0.1 @semantic-release/changelog@6.0.3
+      - run: semantic-release --debug
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # A release exists when the release commit of the pushed commit has a
+      # version tag. The release commit is a child of the pushed commit.
+      # semantic-release makes it in this run, or it made it in an earlier run
+      # of the same commit (then this run is a re-run). Without a tag the
+      # version is empty, and the jobs after this one do not run. A tag that
+      # does not have the form of a version stops the job.
+      - name: get-released-version
+        id: released-version
+        run: |
+          tag=""
+          while read -r t; do
+            if [ "$(git rev-parse "$t^{commit}^")" = "$GITHUB_SHA" ]; then
+              tag="$t"
+              break
+            fi
+          done < <(git tag --list 'v[0-9]*' --contains "$GITHUB_SHA" --sort=-version:refname)
+          if [ -n "$tag" ] && [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The tag of the release commit is not a version."
+            exit 1
+          fi
+          echo "released-version=${tag#v}" >> "$GITHUB_OUTPUT"
+    outputs:
+      bumped_version: ${{ steps.released-version.outputs.released-version }}
 
+  build-and-push-docker:
+    name: Build and Push Docker Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: release
+    # Only for a release. The job "deploy" needs this job, so it is skipped too.
+    if: needs.release.outputs.bumped_version != ''
+    steps:
+      # The release commit of the version tag. The Docker build copies the
+      # checkout with .git, because make release_base uses git to get the
+      # submodules in deps/.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: v${{ needs.release.outputs.bumped_version }}
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f211e3e9ded2d9377c8cadc4489a4e38014bc4c9 # v1.7.0
+      - name: Login to DockerHub
+        uses: docker/login-action@dd4fa0671be5250ee6f50aedf4cb05514abda2c7 # v1.14.1
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push
+        uses: docker/build-push-action@ac9327eae2b366085ac7f6a2d02df8aa8ead720a # v2.10.0
+        with:
+          context: ./
+          file: ./Dockerfile
+          push: true
+          tags: greenstand/treetracker-map-tile-server:${{ needs.release.outputs.bumped_version }}
 
   deploy:
-    name: Deploy latest to development environment
+    name: Deploy to dev
     runs-on: ubuntu-latest
-    needs: build
-    if: |
-      !contains(github.event.head_commit.message, 'skip-ci') &&
-      github.event_name == 'push' &&
-      github.repository == 'Greenstand/treetracker-tile-server'
+    timeout-minutes: 10
+    needs: [release, build-and-push-docker]
     steps:
-    - uses: actions/checkout@v2
-    - name: get-npm-version
-      id: package-version
-      uses: martinbeentjes/npm-get-version-action@master
-      with:
-        path: ./
-    - name: Download tag name
-      uses: actions/download-artifact@v4
-      with:
-        name: image-tag-${{github.sha}}
-        path: image-tag-${{github.sha}}
-    - name: Set image tag name 
-      id: image-tag-name
-      run: |
-        value=`cat image-tag-${{github.sha}}/image-tag`
-        echo "::set-output name=image-tag-name::$value"
-    - name: Install kustomize
-      run: curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh"  | bash
-    - name: Run kustomize
-      run: (cd deployment/base && ../../kustomize edit set image greenstand/treetracker-map-tile-server:${{ steps.image-tag-name.outputs.image-tag-name }} )
-    - name: Install doctl for kubernetes
-      uses: digitalocean/action-doctl@v2
-      with:
-        token: ${{ secrets.DIGITALOCEAN_TOKEN }}
-    - name: Save DigitalOcean kubeconfig
-      run: doctl kubernetes cluster kubeconfig save ${{ secrets.DEV_CLUSTER_NAME }}
-    - name: Update kubernetes resources
-      run: kustomize build deployment/overlays/development | kubectl apply -n tile-server --wait -f -
-
+      # The manifests of the version tag.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: v${{ needs.release.outputs.bumped_version }}
+          persist-credentials: false
+      - name: Install kustomize
+        # Pin the version so the installer fetches a specific release tag
+        run: curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash -s -- 5.4.3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run kustomize
+        run: (cd deployment/base && ../../kustomize edit set image "greenstand/treetracker-map-tile-server:${VERSION}")
+        env:
+          VERSION: ${{ needs.release.outputs.bumped_version }}
+      - name: Install doctl for kubernetes
+        uses: digitalocean/action-doctl@3cb3953159719656269e044e0e24ca16dd2a690f # v2.5.2
+        with:
+          token: ${{ secrets.DIGITALOCEAN_TOKEN }}
+      - name: Save DigitalOcean kubeconfig
+        run: doctl kubernetes cluster kubeconfig save "$CLUSTER_NAME"
+        env:
+          CLUSTER_NAME: ${{ secrets.DEV_CLUSTER_NAME }}
+      - name: Update kubernetes resources
+        run: ./kustomize build deployment/overlays/development | kubectl apply -n tile-server --wait -f -
