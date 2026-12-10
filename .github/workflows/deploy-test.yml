@@ -1,3 +1,6 @@
+# A maintainer starts this workflow by hand. It deploys the manifests of a
+# version tag with the image of that version to the test environment. Each
+# release builds its image and deploys it to dev first (build-deploy.yml).
 
 name: Deploy to Test Env
 
@@ -5,36 +8,55 @@ on:
   workflow_dispatch:
     inputs:
       git-tag:
-        description: "tag"
+        description: 'Version tag to deploy, with the leading v (for example v4.38.0)'
         required: true
 
-env: 
-  project-directory: ./
+# read-only token by default; a job adds write access only when it needs it
+permissions:
+  contents: read
 
 jobs:
-  deploy-test:
-    name: Deploy latest to test environment, requires approval
+  deploy:
+    name: Deploy to test
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     if: |
       github.repository == 'Greenstand/treetracker-tile-server'
     steps:
-      - uses: actions/checkout@v2
+      # Each value reaches a script only through "env:". The first step
+      # checks the tag, before any other step uses it.
+      - name: Check the tag
+        run: |
+          echo "git-tag: $GIT_TAG"
+          if [[ ! "$GIT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::git-tag must be a version tag with a leading v, for example v4.38.0."
+            exit 1
+          fi
+        env:
+          GIT_TAG: ${{ inputs.git-tag }}
+      # The manifests of the version tag.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.inputs.git-tag }}
-      - name: get-npm-version
-        id: package-version
-        uses: martinbeentjes/npm-get-version-action@master
-        with:
-          path: ./
+          ref: refs/tags/${{ inputs.git-tag }}
+          persist-credentials: false
       - name: Install kustomize
-        run: curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh"  | bash
+        # Pin the version so the installer fetches a specific release tag
+        run: curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash -s -- 5.4.3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The image of the version: the tag without the leading v. The release
+      # workflow (build-deploy.yml) pushes the image with this version.
       - name: Run kustomize
-        run: (cd deployment/base && ../../kustomize edit set image greenstand/treetracker-map-tile-server:${{ steps.package-version.outputs.current-version }} )
+        run: (cd deployment/base && ../../kustomize edit set image "greenstand/treetracker-map-tile-server:${GIT_TAG#v}")
+        env:
+          GIT_TAG: ${{ inputs.git-tag }}
       - name: Install doctl for kubernetes
-        uses: digitalocean/action-doctl@v2
+        uses: digitalocean/action-doctl@3cb3953159719656269e044e0e24ca16dd2a690f # v2.5.2
         with:
           token: ${{ secrets.DIGITALOCEAN_TOKEN }}
       - name: Save DigitalOcean kubeconfig
-        run: doctl kubernetes cluster kubeconfig save ${{ secrets.TEST_CLUSTER_NAME }}
+        run: doctl kubernetes cluster kubeconfig save "$CLUSTER_NAME"
+        env:
+          CLUSTER_NAME: ${{ secrets.TEST_CLUSTER_NAME }}
       - name: Update kubernetes resources
-        run: kustomize build deployment/overlays/test | kubectl apply -n tile-server --wait -f -
+        run: ./kustomize build deployment/overlays/test | kubectl apply -n tile-server --wait -f -

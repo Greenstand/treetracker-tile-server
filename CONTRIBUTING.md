@@ -39,6 +39,11 @@ The workflow "CodeQL" (`.github/workflows/codeql.yml`) scans the JavaScript code
 - **The first PR of a new contributor:** its workflow runs wait until a maintainer approves them.
 - **For maintainers:** the alerts are in the "Security and quality" tab (Code scanning). Only people with write access can see that list; anyone can see the notes on a PR. To dismiss a false alert, open it in that tab, click **Dismiss alert**, and give the reason. Do not post the details of an alert in a public issue or comment: report a real vulnerability privately with the button **Report a vulnerability** in the same tab. To start a scan by hand: the Actions tab (workflow "CodeQL", button "Run workflow"), or `gh workflow run codeql.yml --ref master -R Greenstand/treetracker-tile-server`.
 
+## Deploying
+
+- **Dev:** each release deploys its version to dev. The workflow "Tile Server CI/CD" (`.github/workflows/build-deploy.yml`) does it after the image build. A push with no release deploys nothing.
+- **Production and test:** a maintainer starts the workflow "Deploy to Production Env" (`deploy-prod.yml`) or "Deploy to Test Env" (`deploy-test.yml`) by hand: the Actions tab (button "Run workflow"), or `gh workflow run deploy-prod.yml --ref master -f git-tag=<version tag> -R Greenstand/treetracker-tile-server`. The input `git-tag` is the version tag with the leading `v`, for example `v4.38.0`. The workflow deploys the manifests of that tag with the image of that version. For a value that is not a version tag, it stops at its first step. For a version tag that does not exist, it stops at the checkout.
+
 ## Developing / Pre-release
 
 Create a milestone for the next release on github. If all anticipated changes are back compatible then a `patch` release is in order. If minor API changes are needed then a `minor` release is in order. And a `major` bump is warranted if a new Mapnik major version is dependent upon or major API changes are needed.
