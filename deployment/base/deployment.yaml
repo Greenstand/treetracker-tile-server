@@ -71,6 +71,19 @@ spec:
             # 2147483647; an empty value gives the default 20000.
             - name: MAXIMUM_RENDER_WAIT_MS
               value: "20000"
+            # MAXIMUM_ORGANIZATION_TREES is the most trees of an organization for which
+            # the cluster queries of its map (zoom 15 and lower) get the tree ids as one
+            # bound array (greenstand/organizationTrees.js). An organization with more
+            # trees keeps the query text that finds the trees itself. A whole number of
+            # 1 or more; an empty value gives the default 200000.
+            - name: MAXIMUM_ORGANIZATION_TREES
+              value: "200000"
+            # ORGANIZATION_TREES_CACHE_MS is the time in milliseconds that a server
+            # keeps the tree ids of an organization map. A new tree of the
+            # organization shows on the cluster tiles after this time at most. A whole
+            # number from 1 to 2147483647; an empty value gives the default 600000.
+            - name: ORGANIZATION_TREES_CACHE_MS
+              value: "600000"
             - name: DB_URL
               valueFrom:
                 secretKeyRef:

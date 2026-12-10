@@ -79,11 +79,68 @@ const CASES = [
   ['freetown', 12],
 ];
 
+/**
+ * Tells if a query is one of the 2 reads of the tree ids of an
+ * organization (organizationTrees.js).
+ * @param {string} text the SQL text
+ */
+function isTreeIdRead(text) {
+  return text.includes('organization trees:');
+}
+
+/**
+ * Lets the promises that wait run, until check gives true (at most 50
+ * turns of the event loop).
+ * @param {() => boolean} check
+ */
+async function waitUntil(check) {
+  for (let i = 0; i < 50 && !check(); i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+}
+
+/**
+ * The pg pool stub: the 2 reads of the tree ids of an organization, then
+ * each tile query gets the answer of tileAnswer.
+ * @param {Record<string, number[]>} planters the planter ids of each map name
+ * @param {Record<number, number[]>} trees the tree ids of each planter
+ * @param {() => Promise<{ rows: object[] }>} tileAnswer
+ */
+function poolStub(planters, trees, tileAnswer) {
+  return jest.fn(async ({ text, values }) => {
+    if (text.includes('organization trees: planters')) {
+      return {
+        rows: [{ organizations: 1, planter_ids: planters[values[0]] }],
+      };
+    }
+    if (text.includes('organization trees: trees')) {
+      const ids = values[0].flatMap((/** @type {number} */ p) => trees[p]);
+      return { rows: ids.map((id) => ({ id })) };
+    }
+    return tileAnswer();
+  });
+}
+
+const PLANTERS = { testorg: [11], freetown: [12], other: [13] };
+const TREES = { 11: [1, 2], 12: [3], 13: [4] };
+
 describe('getXMLString, 2 tiles of 1 organization map at 1 zoom level', () => {
   /** @type {jest.Mock} */
   let query;
   /** @type {InstanceType<typeof Config>} */
   let config;
+  /** @type {() => Promise<{ rows: object[] }>} */
+  let tileAnswer;
+
+  /** The tile queries that reached the pool. */
+  function tileQueries() {
+    return query.mock.calls
+      .map(([q]) => q)
+      .filter((q) => !isTreeIdRead(q.text));
+  }
 
   beforeEach(() => {
     // Config reads these when it makes its PGPool. 60 s is the value on
@@ -92,8 +149,8 @@ describe('getXMLString, 2 tiles of 1 organization map at 1 zoom level', () => {
     process.env.CACHE_EXPIRE = '60000';
     // the value on dev and prod
     process.env.MAXIMUM_ZOOM_LEVEL_HANDLING_ZOOM_TARGET = '6';
-    // the pg pool: each call is 1 database query
-    query = jest.fn().mockResolvedValue({ rows: ROWS });
+    tileAnswer = async () => ({ rows: ROWS });
+    query = poolStub(PLANTERS, TREES, () => tileAnswer());
     config = new Config({ query });
   });
 
@@ -105,7 +162,7 @@ describe('getXMLString, 2 tiles of 1 organization map at 1 zoom level', () => {
       await config.getXMLString(first);
       await config.getXMLString(second);
 
-      expect(query).toHaveBeenCalledTimes(1);
+      expect(tileQueries()).toHaveLength(1);
     },
   );
 
@@ -114,14 +171,13 @@ describe('getXMLString, 2 tiles of 1 organization map at 1 zoom level', () => {
     async (mapName, zoomLevel) => {
       const [first, second] = twoTiles(mapName, zoomLevel);
       const getQuery = jest.spyOn(config.pgPool, 'getQuery');
-      // The database query does not end until the test ends it.
+      // The tile query does not end until the test ends it.
       /** @type {() => void} */
       let endQuery = () => {};
-      query.mockReturnValue(
+      tileAnswer = () =>
         new Promise((resolve) => {
           endQuery = () => resolve({ rows: ROWS });
-        }),
-      );
+        });
 
       const responses = Promise.all([
         config.getXMLString(first),
@@ -130,15 +186,96 @@ describe('getXMLString, 2 tiles of 1 organization map at 1 zoom level', () => {
       // Let both requests reach PGPool while the query runs, so the
       // second request cannot get a cache hit. It must wait on the query
       // of the first request.
-      await new Promise((resolve) => {
-        setImmediate(resolve);
-      });
+      await waitUntil(() => getQuery.mock.calls.length === 2);
       expect(getQuery).toHaveBeenCalledTimes(2);
-      expect(query).toHaveBeenCalledTimes(1);
+      expect(tileQueries()).toHaveLength(1);
       endQuery();
 
       await responses;
-      expect(query).toHaveBeenCalledTimes(1);
+      expect(tileQueries()).toHaveLength(1);
     },
   );
+});
+
+describe('getXMLString, the tree ids of an organization map', () => {
+  /** @type {jest.Mock} */
+  let query;
+
+  /** The tile queries that reached the pool. */
+  function tileQueries() {
+    return query.mock.calls
+      .map(([q]) => q)
+      .filter((q) => !isTreeIdRead(q.text));
+  }
+
+  beforeEach(() => {
+    process.env.CACHE_SIZE = '100';
+    process.env.CACHE_EXPIRE = '60000';
+    process.env.MAXIMUM_ZOOM_LEVEL_HANDLING_ZOOM_TARGET = '6';
+    // the Mapnik style of zoom 16 reads the database settings from DB_URL
+    process.env.DB_URL = 'postgresql://tile:tile@localhost:5432/treetracker';
+    query = poolStub(PLANTERS, TREES, async () => ({ rows: ROWS }));
+  });
+
+  afterEach(() => {
+    delete process.env.MAXIMUM_ORGANIZATION_TREES;
+  });
+
+  it('reads the tree ids 1 time for the tiles of each zoom level of 1 map', async () => {
+    const config = new Config({ query });
+    // one zoom level after the other
+    await [2, 4, 6, 7, 9, 12, 15].reduce(
+      (previous, zoomLevel) =>
+        previous.then(() =>
+          config.getXMLString(xmlOptions('testorg', zoomLevel, 0, 0)),
+        ),
+      Promise.resolve(''),
+    );
+
+    const reads = query.mock.calls.filter(([q]) => isTreeIdRead(q.text));
+    expect(reads).toHaveLength(2);
+    expect(tileQueries()).toHaveLength(7);
+  });
+
+  it('gives the tree ids to the tile query as 1 bound array', async () => {
+    const config = new Config({ query });
+    await config.getXMLString(xmlOptions('testorg', 6, 0, 0));
+
+    const [tile] = tileQueries();
+    expect(tile.text).toContain(
+      'WITH org_tree_id AS (SELECT unnest($1::int[]) AS id)',
+    );
+    expect(tile.text).not.toContain('testorg');
+    expect(tile.values).toEqual([[1, 2]]);
+  });
+
+  it('runs 1 tile query for each set of tree ids, also with the same text', async () => {
+    const config = new Config({ query });
+    await config.getXMLString(xmlOptions('testorg', 6, 0, 0));
+    await config.getXMLString(xmlOptions('other', 6, 0, 0));
+
+    const tiles = tileQueries();
+    expect(tiles).toHaveLength(2);
+    expect(tiles[1].text).toBe(tiles[0].text);
+    expect(tiles.map((q) => q.values)).toEqual([[[1, 2]], [[4]]]);
+  });
+
+  it('keeps the query text of an organization with too many trees', async () => {
+    process.env.MAXIMUM_ORGANIZATION_TREES = '1';
+    const config = new Config({ query });
+    await config.getXMLString(xmlOptions('testorg', 6, 0, 0));
+
+    const [tile] = tileQueries();
+    expect(tile.text).toMatch(/WITH RECURSIVE organization_children/);
+    expect(tile.text).toContain("map_name = 'testorg'");
+    expect(tile.values).toEqual([]);
+  });
+
+  it('does not read the tree ids at zoom 16, where Mapnik runs the query', async () => {
+    const config = new Config({ query });
+    const xml = await config.getXMLString(xmlOptions('testorg', 16, 0, 0));
+
+    expect(query).not.toHaveBeenCalled();
+    expect(xml).toContain("map_name = 'testorg'");
+  });
 });

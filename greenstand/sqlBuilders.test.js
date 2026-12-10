@@ -176,3 +176,144 @@ describe("SQL values in the builders", () => {
     expect(xml).toContain('"id": 7');
   });
 });
+
+describe("the tree ids of an organization map, as one bound array", () => {
+  const trees = { treeIds: [4, 9], key: "2:abc" };
+  const withTrees = "WITH org_tree_id AS (SELECT unnest($1::int[]) AS id)";
+
+  beforeEach(() => {
+    process.env.DB_URL = "postgresql://tile:tile@localhost:5432/treetracker";
+    process.env.MAXIMUM_ZOOM_LEVEL_USING_GLOBAL_DATASET = "15";
+    process.env.MAXIMUM_ZOOM_LEVEL_HANDLING_ZOOM_TARGET = "6";
+  });
+
+  /** @type {Array<[string, SqlBuilderClass, Setup, number]>} */
+  const builders = [
+    ["SQLCase1 at zoom 7", SQLCase1, (s) => { s.addMapNameFilter("testorg"); s.setZoomLevel(7); }, 1],
+    ["SQLCase1WithZoomTarget at zoom 2", SQLCase1WithZoomTarget, (s) => { s.addMapNameFilter("testorg"); s.setZoomLevel(2); }, 3],
+    ["SQLCase1WithZoomTarget at zoom 6", SQLCase1WithZoomTarget, (s) => { s.addMapNameFilter("testorg"); s.setZoomLevel(6); }, 3],
+    ["SQLCase3 at zoom 12", SQLCase3, (s) => { s.addFilterByMapName("testorg"); s.setZoomLevel(12); }, 1],
+  ];
+
+  it.each(builders)("%s reads org_tree_id from $1, with no walk of the entities", (_label, Builder, setup, joins) => {
+    const sql = new Builder();
+    setup(sql);
+    sql.setOrganizationTrees(trees);
+    const text = sql.getQuery();
+    expect(text).toContain(withTrees);
+    expect(text).not.toMatch(/organization_children|LIMIT 20|testorg|WITH RECURSIVE/);
+    expect(text.match(/JOIN org_tree_id ON org_tree_id\.id = /g)).toHaveLength(joins);
+    expect(text.match(/\$1/g)).toHaveLength(1);
+    expect(sql.getValues()).toEqual([[4, 9]]);
+    expect(sql.getCacheKey()).toBe("2:abc");
+  });
+
+  it.each(builders)("%s keeps its text with no tree ids", (_label, Builder, setup) => {
+    const sql = new Builder();
+    setup(sql);
+    const text = sql.getQuery();
+    expect(text).toMatch(/WITH RECURSIVE organization_children/);
+    expect(text).toContain("LIMIT 20");
+    expect(text).toContain("map_name = 'testorg'");
+    expect(sql.getValues()).toEqual([]);
+    expect(sql.getCacheKey()).toBeUndefined();
+  });
+
+  it.each([
+    ["SQLCase1 user", SQLCase1, (s) => { s.addFilterByUserId("12"); s.setZoomLevel(7); }],
+    ["SQLCase3 wallet", SQLCase3, (s) => { s.addFilterByWallet("w"); s.setZoomLevel(12); }],
+  ])("%s ignores tree ids, because it has no map name", (_label, Builder, setup) => {
+    const sql = new Builder();
+    setup(sql);
+    sql.setOrganizationTrees(trees);
+    expect(sql.getQuery()).not.toMatch(/org_tree_id|\$1/);
+    expect(sql.getValues()).toEqual([]);
+    expect(sql.getCacheKey()).toBeUndefined();
+  });
+
+  /**
+   * A stub of OrganizationTrees that gives one answer.
+   * @param {{ treeIds: number[], key: string } | null} answer
+   */
+  function organizationTrees(answer) {
+    return { get: jest.fn().mockResolvedValue(answer) };
+  }
+
+  it.each([
+    [2, /sql case1 \*\//],
+    [6, /sql case1 \*\//],
+    [7, /sql case1 tile/],
+    [11, /sql case1 tile/],
+    [12, /case3 tile/],
+    [15, /case3 tile/],
+  ])("Map at zoom %d gives the tree ids of the map name to the query", async (zoom, tag) => {
+    const source = organizationTrees(trees);
+    const map = new Map(recordingPool(), { organizationTrees: source });
+    await map.init({ zoom_level: zoom, map_name: "testorg" });
+    const text = await map.getQuery();
+    expect(source.get).toHaveBeenCalledWith("testorg");
+    expect(text).toMatch(tag);
+    expect(text).toContain(withTrees);
+    expect(map.getValues()).toEqual([[4, 9]]);
+    expect(map.getCacheKey()).toBe("2:abc");
+  });
+
+  it("Map gives the tree ids to freetown at zoom 12, which keeps the query of zoom 11 and lower", async () => {
+    const source = organizationTrees(trees);
+    const map = new Map(recordingPool(), { organizationTrees: source });
+    await map.init({ zoom_level: 12, map_name: "freetown" });
+    const text = await map.getQuery();
+    expect(text).toMatch(/sql case1 tile/);
+    expect(text).toContain(withTrees);
+  });
+
+  it("Map keeps the query text when the organization has too many trees", async () => {
+    const source = organizationTrees(null);
+    const map = new Map(recordingPool(), { organizationTrees: source });
+    await map.init({ zoom_level: 6, map_name: "testorg" });
+    expect(await map.getQuery()).toMatch(/WITH RECURSIVE organization_children/);
+    expect(map.getValues()).toEqual([]);
+    expect(map.getCacheKey()).toBeUndefined();
+  });
+
+  it("Map does not read the tree ids at zoom 16 and higher, where Mapnik runs the query", async () => {
+    const source = organizationTrees(trees);
+    const map = new Map(recordingPool(), { organizationTrees: source });
+    await map.init({ zoom_level: 16, map_name: "testorg" });
+    expect(source.get).not.toHaveBeenCalled();
+    expect(await map.getQuery()).toContain("map_name = 'testorg'");
+    expect(map.getValues()).toEqual([]);
+  });
+
+  it("Map does not read the tree ids at zoom 0, where Config puts the query into the Mapnik style", async () => {
+    const source = organizationTrees(trees);
+    const map = new Map(recordingPool(), { organizationTrees: source });
+    await map.init({ zoom_level: 0, map_name: "testorg" });
+    expect(source.get).not.toHaveBeenCalled();
+    expect(map.getValues()).toEqual([]);
+  });
+
+  it("Map without a source of tree ids keeps the query text", async () => {
+    const map = new Map(recordingPool());
+    await map.init({ zoom_level: 6, map_name: "testorg" });
+    expect(await map.getQuery()).toMatch(/WITH RECURSIVE organization_children/);
+    expect(map.getValues()).toEqual([]);
+  });
+
+  it("Map gives no values for the other filters", async () => {
+    const map = new Map(recordingPool(10), { organizationTrees: organizationTrees(trees) });
+    await map.init({ zoom_level: 13, wallet: "w" });
+    expect(map.getValues()).toEqual([]);
+    expect(map.getCacheKey()).toBeUndefined();
+  });
+
+  it("Config refuses bound values in the Mapnik style", async () => {
+    const config = new Config(recordingPool());
+    const getValues = jest.spyOn(Map.prototype, "getValues").mockReturnValue([[1]]);
+    try {
+      await expect(config.getXMLString({ zoomLevel: "16", map_name: "testorg" })).rejects.toThrow(/bound values/);
+    } finally {
+      getValues.mockRestore();
+    }
+  });
+});

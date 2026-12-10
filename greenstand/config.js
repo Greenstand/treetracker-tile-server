@@ -5,6 +5,7 @@ const { xml2, xmlTree2, xmlTree3, xmlJson2, xmlJson3, xmlJsonForTree2 } = requir
 const Map = require("./Map");
 const log = require("loglevel");
 const PGPool = require("./PGPool");
+const { OrganizationTrees, organizationTreesSettings } = require("./organizationTrees");
 
 
 //bigger than this value, dispaly tree points, rather than, clusters
@@ -106,6 +107,9 @@ class Config {
       pool,
     });
     this.pgPool = pgPool;
+    // The tree ids of each organization map, for the cluster queries. A bad
+    // setting stops the server at startup.
+    this.organizationTrees = new OrganizationTrees(pool, organizationTreesSettings(process.env));
   }
 
   async getXMLString(options) {
@@ -155,7 +159,7 @@ class Config {
     }
 
     const useBounds = checkUseBounds();
-    const map = new Map(this.pool);
+    const map = new Map(this.pool, { organizationTrees: this.organizationTrees });
     await map.init({
       zoom_level: zoomLevelInt,
       userid,
@@ -165,6 +169,9 @@ class Config {
       bounds: useBounds ? bounds : undefined,//json mode do not need bounds
     });
     const sql = await map.getQuery();
+    // the tree ids of an organization map, or none
+    const values = map.getValues();
+    const cacheKey = map.getCacheKey();
     log.info("sql:", sql);
 
     let result;
@@ -250,8 +257,9 @@ class Config {
         :
         getXML({ icon, json: true, tree: false });
 
-      // Cache the geojson only. The cache key is the sql, and the sql does
-      // not depend on the icon, so apply the icon template for each request.
+      // Cache the geojson only. The cache key is the sql and the key of its
+      // values, and they do not depend on the icon, so apply the icon
+      // template for each request.
       const geojson = await this.pgPool.getQuery(sql, (dbResult) => {
         log.debug("result:", dbResult);
         const points = dbResult.rows.map(row => {
@@ -267,7 +275,7 @@ class Config {
   {"type":"Point","coordinates": [85,0]},"properties":{"count":1, "count_text": "1", "id": 99999, "latlon": {"type":"Point","coordinates":[85,0]}, "type": "cluster", "zoom_to": null}}]}`;
         log.debug("json:", json);
         return json;
-      });
+      }, { values, key: cacheKey });
       // A function, so that "$" in the data is not a replacement pattern
       result = xmlJsonTemplate.replace("json_data", () => geojson);
       log.info("xml length:", result.length);
@@ -282,6 +290,9 @@ class Config {
         :
         getXML({ icon, json: false, tree: false });
       const xmlStringWithDB = replace(xmlTemplate);
+      if (values.length > 0) {
+        throw new Error("A query with bound values cannot go into the Mapnik style");
+      }
       if (String(sql).includes("]]>")) {
         throw new Error("The SQL contains the end of a CDATA section, so it cannot go into the Mapnik style");
       }
