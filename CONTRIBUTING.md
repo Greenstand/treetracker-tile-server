@@ -44,6 +44,13 @@ The workflow "CodeQL" (`.github/workflows/codeql.yml`) scans the JavaScript code
 - **Dev:** each release deploys its version to dev. The workflow "Tile Server CI/CD" (`.github/workflows/build-deploy.yml`) does it after the image build. A push with no release deploys nothing.
 - **Production and test:** a maintainer starts the workflow "Deploy to Production Env" (`deploy-prod.yml`) or "Deploy to Test Env" (`deploy-test.yml`) by hand: the Actions tab (button "Run workflow"), or `gh workflow run deploy-prod.yml --ref master -f git-tag=<version tag> -R Greenstand/treetracker-tile-server`. The input `git-tag` is the version tag with the leading `v`, for example `v4.38.0`. The workflow deploys the manifests of that tag with the image of that version. For a value that is not a version tag, it stops at its first step. For a version tag that does not exist, it stops at the checkout.
 
+## Changing a workflow
+
+A PR that changes a file in `.github/workflows` has two rules:
+
+- **Pinned actions:** each `uses:` line needs the full commit SHA of the action, with the version in a comment, for example `uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0`. GitHub fails a run that uses an action without a full SHA. To find the SHA of a version: `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`, for example `gh api repos/actions/checkout/commits/v4.4.0 --jq .sha`. For an action in a folder of a repo, such as `github/codeql-action/init`, use the repo (`github/codeql-action`).
+- **Token permissions:** each workflow has a top-level `permissions` block with `contents: read`. A job that must write (for example, a comment on a PR) gets only the access that it needs, in its own `permissions` block. Without a `permissions` block, the token of a workflow can only read the repo.
+
 ## Developing / Pre-release
 
 Create a milestone for the next release on github. If all anticipated changes are back compatible then a `patch` release is in order. If minor API changes are needed then a `minor` release is in order. And a `major` bump is warranted if a new Mapnik major version is dependent upon or major API changes are needed.
