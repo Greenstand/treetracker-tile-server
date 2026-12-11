@@ -21,6 +21,25 @@ python -m SimpleHTTPServer # localhost:8000/documentation/<version>
 
 ## Testing
 
+### The tests of the tile server
+
+The tests of the tile server are the Jest files in `greenstand/` (`*.test.js` and `*.spec.js`). The `jest` block of `package.json` sets 3 things:
+
+- Jest runs only the files in `greenstand/`. The files in `test/` are the tests of the Mapnik bindings (`npm test`).
+- Jest runs the code as Node.js runs it in production, with no Babel transform. So a `jest.mock()` call does not move to the top of the file: put it before the `require()` of the module that it replaces.
+- The test environment is `node`.
+
+Some tests use the native Mapnik module, for example `greenstand/render.test.js`, which renders a real tile. The module is built only in the Docker image, so run the tests there:
+
+```bash
+docker build -t tile-server-test .
+docker run --rm tile-server-test npm run jest -- --ci
+```
+
+Outside the image, `npm install --ignore-scripts` and `npm run jest` run the same tests, but each file that loads the native module fails with `Cannot find module '.../lib/binding/mapnik_settings.js'`.
+
+### The tests of the Mapnik bindings
+
 In order for any code to be pulled into master it must contain tests for **100%** of all lines. The only lines that are not required to be tested are those that cover extreme cases which can not be tested with regularity, such as race conditions. 
 
 If this case does occur you can put a comment block such as shown below to exclude the lines from test coverage.

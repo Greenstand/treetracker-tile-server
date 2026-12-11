@@ -162,6 +162,7 @@ describe("SQL values in the builders", () => {
 
     it.each([
       ["SQLCase1Timeline", SQLCase1Timeline],
+      ["SQLCase2Timeline", SQLCase2Timeline],
       ["SQLCase3Timeline", SQLCase3Timeline],
     ])("%s refuses a timeline with extra text", (_label, Builder) => {
       expect(() => new Builder().addTimeline(`${timeline}x`)).toThrow(/Wrong timeline/);

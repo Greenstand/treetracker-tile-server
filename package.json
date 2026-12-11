@@ -58,6 +58,13 @@
     "start": "node --max-old-space-size=1024 greenstand/server.js",
     "start-dev": "nodemon --max-old-space-size=1024 greenstand/server.js"
   },
+  "jest": {
+    "roots": [
+      "<rootDir>/greenstand"
+    ],
+    "testEnvironment": "node",
+    "transform": {}
+  },
   "devDependencies": {
     "@mapbox/sphericalmercator": "~1.0.2",
     "aws-sdk": "2.0.12",
