@@ -1,3 +1,10 @@
+## [4.38.1](https://github.com/Greenstand/treetracker-tile-server/compare/v4.38.0...v4.38.1) (2026-12-11)
+
+
+### Performance Improvements
+
+* read the tree ids of an organization map first ([#143](https://github.com/Greenstand/treetracker-tile-server/issues/143)) ([3c7279a](https://github.com/Greenstand/treetracker-tile-server/commit/3c7279aa71d8da52cc90a43b54684fe933f7419e))
+
 # [4.38.0](https://github.com/Greenstand/treetracker-tile-server/compare/v4.37.1...v4.38.0) (2026-12-09)
 
 
