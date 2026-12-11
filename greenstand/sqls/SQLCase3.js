@@ -218,8 +218,74 @@ class SQLCase3 {
     return result;
   }
 
+  /**
+   * The side of a cell of trees: a little less than the cluster radius
+   * divided by the square root of 2, so 2 trees of one cell are always
+   * within the radius of each other.
+   * @returns {number}
+   */
+  getCellSide() {
+    return Number((this.getClusterRadius() * 0.7071).toFixed(7));
+  }
+
+  /**
+   * The cluster query of an organization map. It gives the same clusters as
+   * ST_ClusterWithin over each tree, but it links cells of trees: all trees
+   * of a cell are in one cluster, and 2 cells link when their nearest 2
+   * trees are within the radius. A dense planting site is then a few cells,
+   * not many thousands of trees. A tree with no location (NULL or an empty
+   * point) is in no cluster: NOT ST_IsEmpty is not true for it.
+   * ST_ClusterWithinWin needs PostGIS 3.4 or later.
+   * @returns {string}
+   */
+  getCellQuery() {
+    const radius = this.getClusterRadius();
+    const side = this.getCellSide();
+    return `
+        /* case3 tile */
+        ${this.getWith()}
+        , cells AS (
+          SELECT ST_Collect(trees.estimated_geometric_location) AS cell,
+            count(*) AS n,
+            sum(ST_X(trees.estimated_geometric_location)) AS sum_x,
+            sum(ST_Y(trees.estimated_geometric_location)) AS sum_y
+          FROM trees
+          ${this.getJoin()}
+          WHERE trees.active = true
+          AND NOT ST_IsEmpty(trees.estimated_geometric_location)
+          ${this.getBoundingBoxQuery()}
+          ${this.getFilter()}
+          ${this.getJoinCriteria()}
+          GROUP BY floor(ST_X(trees.estimated_geometric_location) / ${side}),
+            floor(ST_Y(trees.estimated_geometric_location) / ${side})
+        ), linked AS (
+          SELECT n, sum_x, sum_y, ST_ClusterWithinWin(cell, ${radius}) OVER () AS cluster_id
+          FROM cells
+        ), clusters AS (
+          SELECT sum(n)::int AS n,
+            ST_SetSRID(ST_MakePoint(sum(sum_x) / sum(n)::float8, sum(sum_y) / sum(n)::float8), 4326) AS center
+          FROM linked
+          GROUP BY cluster_id
+        )
+        SELECT 'cluster' AS type,
+        0 AS id,
+        'case3 tile' AS log,
+        NULL AS zoom_to,
+        St_asgeojson(center) latlon,
+        center estimated_geometric_location,
+        n count,
+        CASE WHEN n > 1000
+        THEN (n / 1000) || 'K'
+        ELSE n || ''
+        END AS count_text
+        FROM clusters`;
+  }
+
   getQuery() {
     console.log('Calculating clusters directly');
+    if (this.usesOrganizationTrees()) {
+      return this.getCellQuery();
+    }
     const query = `
         /* case3 tile */
         ${this.getWith()}

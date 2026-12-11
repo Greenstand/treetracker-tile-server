@@ -267,6 +267,40 @@ describe("the tree ids of an organization map, as one bound array", () => {
     expect(text).toContain(withTrees);
   });
 
+  // The radius of each zoom level, and the side of a cell: radius * 0.7071.
+  it.each([
+    [12, "0.02", "0.014142"],
+    [13, "0.008", "0.0056568"],
+    [14, "0.005", "0.0035355"],
+    [15, "0.004", "0.0028284"],
+  ])("Map at zoom %d clusters cells of the trees of an organization, not each tree", async (zoom, radius, side) => {
+    const map = new Map(recordingPool(), { organizationTrees: organizationTrees(trees) });
+    await map.init({ zoom_level: zoom, map_name: "testorg" });
+    const text = await map.getQuery();
+    expect(text).toContain(`floor(ST_X(trees.estimated_geometric_location) / ${side})`);
+    expect(text).toContain(`floor(ST_Y(trees.estimated_geometric_location) / ${side})`);
+    expect(text).toContain(`ST_ClusterWithinWin(cell, ${radius}) OVER ()`);
+    // A tree with no location is in no cell (a cell of them has no center).
+    expect(text).toContain("AND NOT ST_IsEmpty(trees.estimated_geometric_location)");
+    expect(text).not.toMatch(/St_clusterwithin\(estimated_geometric_location/i);
+    expect(text.match(/\$1/g)).toHaveLength(1);
+    expect(map.getValues()).toEqual([[4, 9]]);
+  });
+
+  it.each([
+    ["a user map", { userid: "12" }],
+    ["a wallet map", { wallet: "w" }],
+    ["an organization with too many trees", { map_name: "testorg" }],
+  ])("Map at zoom 13 keeps ST_ClusterWithin over each tree for %s", async (_label, filter) => {
+    const map = new Map(recordingPool(10), { organizationTrees: organizationTrees(null) });
+    await map.init({ zoom_level: 13, ...filter });
+    const text = await map.getQuery();
+    expect(text).toMatch(/case3 tile/);
+    expect(text).toContain("St_clusterwithin(estimated_geometric_location, 0.008)");
+    expect(text).not.toMatch(/ST_ClusterWithinWin|floor\(/);
+    expect(map.getValues()).toEqual([]);
+  });
+
   it("Map keeps the query text when the organization has too many trees", async () => {
     const source = organizationTrees(null);
     const map = new Map(recordingPool(), { organizationTrees: source });
