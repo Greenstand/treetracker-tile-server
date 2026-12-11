@@ -82,6 +82,19 @@ describe('OrganizationTrees', () => {
     expect(read.text).toMatch(/LIMIT \$3/);
   });
 
+  it('starts each of the 2 reads with the pgpool hint /*NO QUERY CACHE*/', async () => {
+    const query = organizationPool();
+    const trees = new OrganizationTrees({ query }, SETTINGS);
+
+    await trees.get('testorg');
+
+    const texts = query.mock.calls.map(([q]) => q.text);
+    expect(texts).toHaveLength(2);
+    // the first text of each query: pgpool does not see the hint after
+    // blank space or another comment
+    texts.forEach((text) => expect(text.startsWith('/*NO QUERY CACHE*/')).toBe(true));
+  });
+
   it('gives the tree ids sorted and once each, and a key of the ids', async () => {
     const trees = new OrganizationTrees(
       { query: organizationPool({ treeIds: [3, 1, 2, 3] }) },

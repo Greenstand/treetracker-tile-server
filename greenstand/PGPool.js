@@ -1,5 +1,6 @@
 const log = require("loglevel");
 const LRU = require("lru-cache");
+const { NO_QUERY_CACHE } = require("./sqls/noQueryCache");
 
 /**
  * Gets the error or the result of a query.
@@ -104,6 +105,9 @@ class PGPool{
    * key of the values (bound.key), so that value must depend on these only.
    * bound.values: the values of $1, $2 and so on; a query with values needs
    * bound.key, because 2 queries with the same text can have other values.
+   * A query with values goes to the database with the pgpool hint
+   * NO_QUERY_CACHE as its first text (./sqls/noQueryCache.js); the cache of
+   * this class keeps it under the sql and the key, as before.
    */
   /**
    * @param {any} sql the SQL text (Map.getQuery has a loose type)
@@ -118,6 +122,7 @@ class PGPool{
       return Promise.reject(new Error("A query with bound values needs a cache key"));
     }
     const cacheKey = bound.key === undefined ? sql : `${sql}\u0000${bound.key}`;
+    const text = values.length > 0 ? `${NO_QUERY_CACHE}${sql}` : sql;
     return new Promise((res, rej) => {
       const value = this.cache.get(cacheKey);
       if(value){
@@ -128,7 +133,7 @@ class PGPool{
           log.warn("fetch callback");
           if(err) return rej(err);
           res(result);
-        }, { text: sql, values });
+        }, { text, values });
       }
     });
   }
