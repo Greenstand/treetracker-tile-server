@@ -1,3 +1,10 @@
+## [4.38.3](https://github.com/Greenstand/treetracker-tile-server/compare/v4.38.2...v4.38.3) (2026-12-11)
+
+
+### Performance Improvements
+
+* cluster cells of trees for organization maps at zoom 12 to 15 ([#145](https://github.com/Greenstand/treetracker-tile-server/issues/145)) ([ac2e6b2](https://github.com/Greenstand/treetracker-tile-server/commit/ac2e6b283f9b2833c9523d83014eb41542ff545f))
+
 ## [4.38.2](https://github.com/Greenstand/treetracker-tile-server/compare/v4.38.1...v4.38.2) (2026-12-11)
 
 
