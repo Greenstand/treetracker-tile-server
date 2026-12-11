@@ -45,8 +45,17 @@ class PGPool{
   /*
    * Runs the query of sql, or waits for it when it is in flight already,
    * so that the requests for the same sql share one database query.
+   * sql is the key of the cache and of the queries in flight; query is the
+   * text and the values that go to the database (the default: sql with no
+   * values).
    */
-  fetch(sql, handleResult, callback){
+  /**
+   * @param {string} sql
+   * @param {((result: any) => any) | undefined} handleResult
+   * @param {FetchCallback} callback
+   * @param {{ text: string, values: unknown[] }} [query]
+   */
+  fetch(sql, handleResult, callback, query = { text: sql, values: [] }){
     log.warn("fetch");
     const callbacks = this.inFlight.get(sql);
     if(callbacks){
@@ -57,8 +66,8 @@ class PGPool{
     this.inFlight.set(sql, [callback]);
     const begin = Date.now();
     this.pool.query({
-      text: sql,
-      values:[]
+      text: query.text,
+      values: query.values,
     }).then(result => {
       log.warn("get from db:%d, took time:%d", result.rows.length, Date.now() - begin);
       const resultHandled = handleResult? handleResult(result):result;
@@ -91,22 +100,35 @@ class PGPool{
 
   /*
    * handleResult turns the db result into the value to cache.
-   * The cache key is the sql only, so that value must depend
-   * on the sql only.
+   * The cache key is the sql, and for a query with bound values also the
+   * key of the values (bound.key), so that value must depend on these only.
+   * bound.values: the values of $1, $2 and so on; a query with values needs
+   * bound.key, because 2 queries with the same text can have other values.
    */
-  getQuery(sql, handleResult){
+  /**
+   * @param {any} sql the SQL text (Map.getQuery has a loose type)
+   * @param {(result: any) => any} [handleResult]
+   * @param {{ values?: unknown[], key?: string }} [bound]
+   * @returns {Promise<any>}
+   */
+  getQuery(sql, handleResult, bound = {}){
     log.info("get query");
+    const values = bound.values || [];
+    if(values.length > 0 && bound.key === undefined){
+      return Promise.reject(new Error("A query with bound values needs a cache key"));
+    }
+    const cacheKey = bound.key === undefined ? sql : `${sql}\u0000${bound.key}`;
     return new Promise((res, rej) => {
-      const value = this.cache.get(sql);
+      const value = this.cache.get(cacheKey);
       if(value){
         log.warn("cache bingo!");
         res(value);
       }else{
-        this.fetch(sql, handleResult, (err, result)=>{
+        this.fetch(cacheKey, handleResult, (err, result)=>{
           log.warn("fetch callback");
           if(err) return rej(err);
           res(result);
-        });
+        }, { text: sql, values });
       }
     });
   }

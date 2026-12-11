@@ -150,3 +150,62 @@ describe("PGPool", () => {
   });
 
 });
+
+describe("PGPool with bound values", () => {
+
+  /**
+   * A fake query that answers with the first bound value.
+   * @param {number} delay the time of each query, in ms
+   */
+  function valueQuery(delay){
+    return jest.fn(async ({ values }) => {
+      await new Promise(res => { setTimeout(res, delay); });
+      return { rows: [{ value: values[0] }] };
+    });
+  }
+
+  it("sends the values with the sql, and keeps the result under the sql and the key", async () => {
+    const query = valueQuery(0);
+    const pgPool = new PGPool({ pool: { query } });
+    const first = await pgPool.getQuery("q $1", undefined, { values: ["a"], key: "ka" });
+    const again = await pgPool.getQuery("q $1", undefined, { values: ["a"], key: "ka" });
+    const other = await pgPool.getQuery("q $1", undefined, { values: ["b"], key: "kb" });
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[0][0]).toEqual({ text: "q $1", values: ["a"] });
+    expect(query.mock.calls[1][0]).toEqual({ text: "q $1", values: ["b"] });
+    expect(first).toEqual({ rows: [{ value: "a" }] });
+    expect(again).toBe(first);
+    expect(other).toEqual({ rows: [{ value: "b" }] });
+    expect(pgPool.hasCached("q $1")).toBe(false);
+  });
+
+  it("shares one query in flight only for the same sql and key", async () => {
+    const query = valueQuery(10);
+    const pgPool = new PGPool({ pool: { query } });
+    const results = await Promise.all([
+      pgPool.getQuery("q $1", undefined, { values: ["a"], key: "ka" }),
+      pgPool.getQuery("q $1", undefined, { values: ["a"], key: "ka" }),
+      pgPool.getQuery("q $1", undefined, { values: ["b"], key: "kb" }),
+    ]);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(results.map(r => r.rows[0].value)).toEqual(["a", "a", "b"]);
+  });
+
+  it("keeps a query with a key apart from the same sql with no key", async () => {
+    const query = jest.fn(async ({ values }) => ({ rows: [{ count: values.length }] }));
+    const pgPool = new PGPool({ pool: { query } });
+    const plain = await pgPool.getQuery("q");
+    const keyed = await pgPool.getQuery("q", undefined, { values: [1], key: "k" });
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(plain).toEqual({ rows: [{ count: 0 }] });
+    expect(keyed).toEqual({ rows: [{ count: 1 }] });
+  });
+
+  it("refuses bound values with no key, and runs no query", async () => {
+    const query = valueQuery(0);
+    const pgPool = new PGPool({ pool: { query } });
+    await expect(pgPool.getQuery("q $1", undefined, { values: ["a"] })).rejects.toThrow(/key/);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+});

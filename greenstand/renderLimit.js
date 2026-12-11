@@ -212,4 +212,9 @@ function createRenderLimit(environment) {
   return { run };
 }
 
-module.exports = { createRenderLimit, ClientClosedError, RenderWaitLimitError };
+module.exports = {
+  createRenderLimit,
+  ClientClosedError,
+  RenderWaitLimitError,
+  readWholeNumber,
+};

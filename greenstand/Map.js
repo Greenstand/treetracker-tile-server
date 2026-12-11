@@ -12,8 +12,16 @@ const SQLZoomTargetCase1V2 = require("./sqls/SQLZoomTargetCase1V2");
 
 
 class Map{
-  constructor(pool){
+  /**
+   * @param {any} pool the pg pool
+   * @param {{ organizationTrees?: { get: (mapName: string) => Promise<{ treeIds: number[], key: string } | null> } }} [options]
+   *   organizationTrees: the source of the tree ids of an organization map
+   *   (./organizationTrees.js); with no source, the queries of an
+   *   organization map find the trees themselves
+   */
+  constructor(pool, options = {}){
     this.pool = pool;
+    this.organizationTrees = options.organizationTrees;
   }
 
   async init(settings){
@@ -121,6 +129,17 @@ class Map{
         this.sql.setBounds(this.bounds);
         this.sql.setZoomLevel(this.zoomLevel);
       }
+      // The cluster queries (zoom 1 to 15: the GeoJSON way of config.js)
+      // read the tree ids of the organization from $1. At zoom 16 and
+      // higher, Mapnik runs the query text with the tile bounds, and the
+      // query keeps its filter.
+      if(this.zoomLevel >= 1 && this.zoomLevel <= 15 && this.organizationTrees){
+        const { sql } = this;
+        const trees = await this.organizationTrees.get(this.mapName);
+        if(trees && "setOrganizationTrees" in sql){
+          sql.setOrganizationTrees(trees);
+        }
+      }
 
     } else if(this.timeline) {
       if(this.zoomLevel > 15){
@@ -159,6 +178,25 @@ class Map{
 
   async getQuery(){
     return this.sql.getQuery();
+  }
+
+  /**
+   * The values of the bound parameters of the query: the tree ids of an
+   * organization map, or none.
+   * @returns {unknown[]}
+   */
+  getValues(){
+    const { sql } = this;
+    return sql && "getValues" in sql ? sql.getValues() : [];
+  }
+
+  /**
+   * The cache key of the values, or undefined when the query has none.
+   * @returns {string | undefined}
+   */
+  getCacheKey(){
+    const { sql } = this;
+    return sql && "getCacheKey" in sql ? sql.getCacheKey() : undefined;
   }
 
   async getZoomTargetQuery(){

@@ -2,6 +2,7 @@
  * Case3, to filter and count all stuff via trees table directly, it would be slow if the data set is huge
  */
 const { literal, integer, envelope } = require("../sqlValues");
+const { WITH_ORGANIZATION_TREES } = require("./organizationTreesWith");
 
 class SQLCase3 {
 
@@ -84,6 +85,50 @@ class SQLCase3 {
     this.mapName = mapName;
   }
 
+  /**
+   * Gives the tree ids of the organization of the map name, so that the
+   * query reads them from $1 (../organizationTrees.js).
+   * @param {{ treeIds: number[], key: string }} trees
+   */
+  setOrganizationTrees(trees) {
+    this.organizationTrees = trees;
+  }
+
+  /**
+   * The tree ids that the query reads from $1: only a query of a map name
+   * has them.
+   * @returns {{ treeIds: number[], key: string } | undefined}
+   */
+  usedOrganizationTrees() {
+    return this.mapName ? this.organizationTrees : undefined;
+  }
+
+  /**
+   * Tells if the query reads the tree ids of the organization from $1.
+   * @returns {boolean}
+   */
+  usesOrganizationTrees() {
+    return this.usedOrganizationTrees() !== undefined;
+  }
+
+  /**
+   * The values of the bound parameters of the query.
+   * @returns {number[][]}
+   */
+  getValues() {
+    const trees = this.usedOrganizationTrees();
+    return trees ? [trees.treeIds] : [];
+  }
+
+  /**
+   * The cache key of the values, or undefined when the query has none.
+   * @returns {string | undefined}
+   */
+  getCacheKey() {
+    const trees = this.usedOrganizationTrees();
+    return trees ? trees.key : undefined;
+  }
+
   getFilter() {
     let result = "";
     if (this.userid) {
@@ -96,6 +141,9 @@ class SQLCase3 {
   }
 
   getWith() {
+    if (this.usesOrganizationTrees()) {
+      return WITH_ORGANIZATION_TREES;
+    }
     let withClause = `WITH placeholder AS (SELECT 1)`;
     if (this.mapName) {
       //replace the withClause 

@@ -76,6 +76,9 @@ describe('getXMLString, different icons for the same SQL query', () => {
     SqlBuilder.mockImplementation(() => ({
       init: jest.fn(),
       getQuery: jest.fn().mockResolvedValue(SQL),
+      // a query with no bound values, so the cache key is the SQL text
+      getValues: jest.fn().mockReturnValue([]),
+      getCacheKey: jest.fn().mockReturnValue(undefined),
     }));
     // the pg pool: each call is 1 database query
     query = jest.fn().mockResolvedValue({ rows: ROWS });
