@@ -27,6 +27,7 @@ const crypto = require("crypto");
 const LRU = require("lru-cache");
 const log = require("loglevel");
 const { readWholeNumber } = require("./renderLimit");
+const { NO_QUERY_CACHE } = require("./sqls/noQueryCache");
 
 // The defaults of MAXIMUM_ORGANIZATION_TREES and ORGANIZATION_TREES_CACHE_MS.
 const DEFAULT_MAXIMUM_TREES = 200000;
@@ -42,8 +43,11 @@ const ENTRY_COST = 1000;
 // The number of entities with the map name, and the ids of the planters of
 // the organization: the walk and the planters of the old query text
 // (SQLCase1.getWith), with its LIMIT 20. DISTINCT: an entity can be in the
-// walk 2 times.
-const PLANTERS_SQL = `/* organization trees: planters */
+// walk 2 times. Both reads have bound values, so they start with the pgpool
+// hint NO_QUERY_CACHE (./sqls/noQueryCache.js); that also keeps pgpool from
+// giving an old set after the kept time of this module.
+const PLANTERS_SQL = `${NO_QUERY_CACHE}
+/* organization trees: planters */
 WITH RECURSIVE organization_children AS (
    SELECT entity.id, entity_relationship.parent_id, 1 as depth, entity_relationship.type, entity_relationship.role
    FROM entity
@@ -68,7 +72,8 @@ SELECT
 // the planter_id index, so that LIMIT stops the read early for a very large
 // organization. A tree of a planter of $1 comes from the first part only, so
 // each tree comes one time, and the limit counts trees.
-const TREES_SQL = `/* organization trees: trees */
+const TREES_SQL = `${NO_QUERY_CACHE}
+/* organization trees: trees */
 SELECT planter_trees.id
 FROM unnest($1::int[]) AS planter_ids(id)
 CROSS JOIN LATERAL (

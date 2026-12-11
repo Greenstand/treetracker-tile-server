@@ -247,6 +247,8 @@ describe('getXMLString, the tree ids of an organization map', () => {
     );
     expect(tile.text).not.toContain('testorg');
     expect(tile.values).toEqual([[1, 2]]);
+    // the pgpool query cache is off for a query with bound values
+    expect(tile.text.startsWith('/*NO QUERY CACHE*/')).toBe(true);
   });
 
   it('runs 1 tile query for each set of tree ids, also with the same text', async () => {
@@ -269,6 +271,8 @@ describe('getXMLString, the tree ids of an organization map', () => {
     expect(tile.text).toMatch(/WITH RECURSIVE organization_children/);
     expect(tile.text).toContain("map_name = 'testorg'");
     expect(tile.values).toEqual([]);
+    // no bound values: pgpool may cache it, as before
+    expect(tile.text).not.toContain('NO QUERY CACHE');
   });
 
   it('does not read the tree ids at zoom 16, where Mapnik runs the query', async () => {

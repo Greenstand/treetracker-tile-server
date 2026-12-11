@@ -171,8 +171,8 @@ describe("PGPool with bound values", () => {
     const again = await pgPool.getQuery("q $1", undefined, { values: ["a"], key: "ka" });
     const other = await pgPool.getQuery("q $1", undefined, { values: ["b"], key: "kb" });
     expect(query).toHaveBeenCalledTimes(2);
-    expect(query.mock.calls[0][0]).toEqual({ text: "q $1", values: ["a"] });
-    expect(query.mock.calls[1][0]).toEqual({ text: "q $1", values: ["b"] });
+    expect(query.mock.calls[0][0]).toEqual({ text: "/*NO QUERY CACHE*/q $1", values: ["a"] });
+    expect(query.mock.calls[1][0]).toEqual({ text: "/*NO QUERY CACHE*/q $1", values: ["b"] });
     expect(first).toEqual({ rows: [{ value: "a" }] });
     expect(again).toBe(first);
     expect(other).toEqual({ rows: [{ value: "b" }] });
@@ -199,6 +199,37 @@ describe("PGPool with bound values", () => {
     expect(query).toHaveBeenCalledTimes(2);
     expect(plain).toEqual({ rows: [{ count: 0 }] });
     expect(keyed).toEqual({ rows: [{ count: 1 }] });
+  });
+
+  // pgpool builds the key of its query cache from the bound values, in a
+  // time that grows with the square of their size (110,887 tree ids: about 1
+  // minute). The hint must be the first text of the query: after blank space
+  // or another comment, pgpool does not see it.
+  it("sends a query with bound values with the pgpool hint /*NO QUERY CACHE*/ as its first text", async () => {
+    const query = valueQuery(0);
+    const pgPool = new PGPool({ pool: { query } });
+    const sql = "\n        /* sql case1 */\n        WITH org_tree_id AS (SELECT unnest($1::int[]) AS id) SELECT 1";
+    await pgPool.getQuery(sql, undefined, { values: [[4, 9]], key: "2:abc" });
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][0]).toEqual({ text: `/*NO QUERY CACHE*/${sql}`, values: [[4, 9]] });
+  });
+
+  it("sends a query with no bound values as it is, so that pgpool can cache it", async () => {
+    const query = valueQuery(0);
+    const pgPool = new PGPool({ pool: { query } });
+    await pgPool.getQuery("\n  /* sql case1 */ SELECT 1");
+    await pgPool.getQuery("\n  /* case3 */ SELECT 2", undefined, { values: [] });
+    expect(query.mock.calls.map(([q]) => q.text)).toEqual(["\n  /* sql case1 */ SELECT 1", "\n  /* case3 */ SELECT 2"]);
+  });
+
+  it("keeps the result under the sql without the hint, so that the hint does not change the cache", async () => {
+    const query = valueQuery(0);
+    const pgPool = new PGPool({ pool: { query } });
+    const first = await pgPool.getQuery("q $1", undefined, { values: ["a"], key: "ka" });
+    expect(pgPool.hasCached("q $1\u0000ka")).toBe(true);
+    expect(pgPool.hasCached("/*NO QUERY CACHE*/q $1\u0000ka")).toBe(false);
+    expect(await pgPool.getQuery("q $1", undefined, { values: ["a"], key: "ka" })).toBe(first);
+    expect(query).toHaveBeenCalledTimes(1);
   });
 
   it("refuses bound values with no key, and runs no query", async () => {
