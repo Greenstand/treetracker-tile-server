@@ -1,3 +1,10 @@
+## [4.38.2](https://github.com/Greenstand/treetracker-tile-server/compare/v4.38.1...v4.38.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* skip the pgpool query cache for queries with bound values ([#144](https://github.com/Greenstand/treetracker-tile-server/issues/144)) ([44cf3cb](https://github.com/Greenstand/treetracker-tile-server/commit/44cf3cb0942972d7461dde53842b30639011ec8a))
+
 ## [4.38.1](https://github.com/Greenstand/treetracker-tile-server/compare/v4.38.0...v4.38.1) (2026-12-11)
 
 
