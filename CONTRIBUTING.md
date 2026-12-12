@@ -33,10 +33,21 @@ Some tests use the native Mapnik module, for example `greenstand/render.test.js`
 
 ```bash
 docker build -t tile-server-test .
-docker run --rm tile-server-test npm run jest -- --ci
+docker run --rm --network none tile-server-test npm run jest -- --ci
 ```
 
+The tests have no network in the image: a test may not read a database or an outside service. Use a stub of the PostgreSQL pool, as `greenstand/render.test.js` does.
+
 Outside the image, `npm install --ignore-scripts` and `npm run jest` run the same tests, but each file that loads the native module fails with `Cannot find module '.../lib/binding/mapnik_settings.js'`.
+
+### The checks of each pull request
+
+Each pull request to `master` or `next` runs the workflow "CI checks" (`.github/workflows/pull-request-ci.yml`). The same checks run after each merge to `master` or `next`. The run after a merge does not block the release: the workflow "Tile Server CI/CD" releases and deploys at the same time. So check the result before the merge.
+
+- **Jest tests in the image:** the job builds the image from the `Dockerfile`, the same image that ships, and runs the commands above in it. The build takes about 5 minutes.
+- **CI passed:** this job passes only when each job above passes. A branch rule can require this one check.
+
+When a check fails, open the run from the checks list of the pull request, and read the log of the failed step. Run the same commands locally, fix the cause, and push again. The new push starts a new run and stops the older run.
 
 ### The tests of the Mapnik bindings
 

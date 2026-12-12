@@ -1,0 +1,81 @@
+# The tests of each pull request and of the branch master: the Jest tests of
+# the tile server in the image that the Dockerfile builds, and the final job
+# "CI passed". CONTRIBUTING.md explains the checks.
+name: CI checks
+
+# The release branches. Keep these lists the same as the branches of
+# .releaserc.
+on:
+  pull_request:
+    branches:
+      - master
+      - next
+  # The same checks after each merge, so that a defect on a release branch
+  # gives a red run. This run does not block the release: the workflow
+  # "Tile Server CI/CD" releases and deploys at the same time.
+  push:
+    branches:
+      - master
+      - next
+  # By hand, in the Actions tab or with
+  # "gh workflow run pull-request-ci.yml --ref master".
+  workflow_dispatch:
+
+# read-only token: the checks only read the repository
+permissions:
+  contents: read
+
+# A new run for a pull request stops the older run of the same pull request.
+# A run on master has no pull request number. It gets its own group, so each
+# commit on master keeps its result.
+concurrency:
+  group: ci-checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  # The tests run in the image that ships, with the native Mapnik module that
+  # the image builds. Some tests render real tiles with it.
+  tests-in-image:
+    name: Jest tests in the image
+    runs-on: ubuntu-latest
+    # The image build takes about 5 minutes in the release workflow.
+    timeout-minutes: 30
+
+    steps:
+      # The Docker build copies the checkout with .git, because
+      # make release_base uses git to get the submodules in deps/.
+      # https://github.com/actions/checkout
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker build --tag tile-server:ci .
+
+      # No network: no test may read a database or an outside service.
+      - name: Run the Jest tests
+        run: docker run --rm --network none --env CI=true tile-server:ci npm run jest -- --ci
+
+  # One check that a branch rule can require. It fails when a job above
+  # fails, is cancelled or is skipped.
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs:
+      - tests-in-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check the results of the jobs
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: ${RESULTS}"
+          for result in ${RESULTS}; do
+            if [ "${result}" != "success" ]; then
+              echo "::error::A check did not pass: ${result}"
+              exit 1
+            fi
+          done
