@@ -40,11 +40,29 @@ The tests have no network in the image: a test may not read a database or an out
 
 Outside the image, `npm install --ignore-scripts` and `npm run jest` run the same tests, but each file that loads the native module fails with `Cannot find module '.../lib/binding/mapnik_settings.js'`.
 
+### The end-to-end checks
+
+The Jest tests use a stub of the database, so they do not run the SQL of a tile. The end-to-end checks do: `e2e/run.sh` starts PostgreSQL 17 with PostGIS 3.5 (the versions of production) with the small seed `e2e/seed.sql`, and pgpool 4.2.2 with its query cache on (production reads its database through pgpool). Then it runs the server of the image and requests real tiles of each map mode (all trees, an organization, a planter, a wallet, a timeline, and the routes of the new icons) at several zoom levels:
+
+1. The server reads the database directly.
+2. The server reads through pgpool, 2 times with a new server. The second time starts with the query cache of the first time. From the statement log of the database, the script checks that in the second round no statement that pgpool can cache reached the database. So the tile checks of the second round cover tiles made from cached answers. The statements with the hint of `greenstand/sqls/noQueryCache.js` always reach the database.
+
+For each tile, `e2e/check.js` checks the PNG (an icon, or nothing) and the UTF grid (the tree id or the cluster count) at the trees of the seed. A tile that answers HTTP 500, or that shows a tree that the map must not show, fails the check. Run the checks with Docker on the image:
+
+```bash
+docker build -t tile-server-test .
+bash e2e/run.sh tile-server-test
+```
+
+A new SQL table or column that a query reads also needs its place in `e2e/seed.sql`. A new map mode or zoom level path needs a probe in `e2e/check.js`, with a tree that the map must show and a tree that it must not show.
+
+The seed is small, so the checks do not measure the time of a query. Time a changed query on a copy of the production data before the merge.
+
 ### The checks of each pull request
 
 Each pull request to `master` or `next` runs the workflow "CI checks" (`.github/workflows/pull-request-ci.yml`). The same checks run after each merge to `master` or `next`. The run after a merge does not block the release: the workflow "Tile Server CI/CD" releases and deploys at the same time. So check the result before the merge.
 
-- **Jest tests in the image:** the job builds the image from the `Dockerfile`, the same image that ships, and runs the commands above in it. The build takes about 5 minutes.
+- **Tests in the image:** the job builds the image from the `Dockerfile`, the same image that ships. In it, it runs the Jest tests, then the end-to-end checks (`e2e/run.sh`), with the commands above. The build takes about 5 minutes; the end-to-end checks take about 1 minute.
 - **CI passed:** this job passes only when each job above passes. A branch rule can require this one check.
 
 When a check fails, open the run from the checks list of the pull request, and read the log of the failed step. Run the same commands locally, fix the cause, and push again. The new push starts a new run and stops the older run.
