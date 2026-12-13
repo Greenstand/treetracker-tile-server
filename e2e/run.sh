@@ -58,6 +58,16 @@ print_log() {
   echo "----- end of the log of $1 -----"
 }
 
+# Prints the first 20 different error lines of the log of a container, with
+# the password masked. The error of a failed probe is often far before the
+# last 100 lines, because the server logs much for each later probe.
+print_errors() {
+  echo "----- the error lines of $1 (the first 20 different lines) -----"
+  docker logs "$1" 2>&1 | sed "s/${password}/***/g" | grep -i 'error' |
+    grep -v "severity: 'ERROR'" | awk '!seen[$0]++' | head -n 20 || true
+  echo "----- end of the error lines of $1 -----"
+}
+
 # Starts the tile server on the database address $1 and waits for it.
 start_server() {
   docker run -d --name "${server}" --network "${net}" \
@@ -95,6 +105,7 @@ check() {
     docker logs "${server}" 2>&1 | sed "s/${password}/***/g" > "${E2E_LOG_DIR}/$2.log"
   fi
   if ((result != 0)); then
+    print_errors "${server}"
     print_log "${server}"
     return 1
   fi
