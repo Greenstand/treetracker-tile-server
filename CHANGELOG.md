@@ -1,3 +1,6 @@
+> This file ends at version 4.38.4. For each later version, see the
+> [GitHub releases](https://github.com/Greenstand/treetracker-tile-server/releases).
+
 ## [4.38.4](https://github.com/Greenstand/treetracker-tile-server/compare/v4.38.3...v4.38.4) (2026-12-12)
 
 

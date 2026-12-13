@@ -63,7 +63,9 @@ The seed is small, so the checks do not measure the time of a query. Time a chan
 Each pull request to `master` or `next` runs the workflow "CI checks" (`.github/workflows/pull-request-ci.yml`). The same checks run after each merge to `master` or `next`. The run after a merge does not block the release: the workflow "Tile Server CI/CD" releases and deploys at the same time. So check the result before the merge.
 
 - **Tests in the image:** the job builds the image from the `Dockerfile`, the same image that ships. In it, it runs the Jest tests, then the end-to-end checks (`e2e/run.sh`), with the commands above. The build takes about 5 minutes; the end-to-end checks take about 1 minute.
-- **CI passed:** this job passes only when each job above passes. A branch rule can require this one check.
+- **CI passed:** this job passes only when each job above passes. The branch rule of `master` requires this one check.
+
+The branch rule of `master` blocks the merge of a pull request until "CI passed" passes on its last commit and the pull request is up to date with `master`. A pull request that is behind `master` needs "Update branch" (a button on the page of the pull request), which starts a new run. The first pull request of a new contributor waits until a maintainer approves its run. A push to `master` of a commit that did not pass the check in a pull request fails, and nobody can force-push or delete `master`.
 
 When a check fails, open the run from the checks list of the pull request, and read the log of the failed step. Run the same commands locally, fix the cause, and push again. The new push starts a new run and stops the older run.
 
@@ -86,6 +88,16 @@ The workflow "CodeQL" (`.github/workflows/codeql.yml`) scans the JavaScript code
 - **On a PR:** GitHub adds the check "Code scanning results / CodeQL" after the "Analyze" jobs. It fails on a new alert of severity error, critical or high on a line that the PR added or changed. Each new alert shows as a note on its line in the **Files changed** tab. The note names the rule and links to its help. Change the code so that the outside value cannot reach the risky place, or explain in the PR why the alert is wrong. An old alert on a line that the PR did not change does not show on the PR. The check does not block a merge.
 - **The first PR of a new contributor:** its workflow runs wait until a maintainer approves them.
 - **For maintainers:** the alerts are in the "Security and quality" tab (Code scanning). Only people with write access can see that list; anyone can see the notes on a PR. To dismiss a false alert, open it in that tab, click **Dismiss alert**, and give the reason. Do not post the details of an alert in a public issue or comment: report a real vulnerability privately with the button **Report a vulnerability** in the same tab. To start a scan by hand: the Actions tab (workflow "CodeQL", button "Run workflow"), or `gh workflow run codeql.yml --ref master -R Greenstand/treetracker-tile-server`.
+
+## Releases
+
+A merge to `master` makes a release when its commit messages have the type `fix` or `perf` (a patch version), `feat` (a minor version), a revert (a patch version) or a breaking change (a major version). Other types, for example `ci`, `docs`, `test`, `build` or `chore`, make no release. The workflow "Tile Server CI/CD" (`.github/workflows/build-deploy.yml`) runs semantic-release, which reads the commit messages since the last version tag:
+
+- It pushes the version tag, for example `v4.38.5`, on the merge commit, and creates the GitHub release with its notes. It pushes no commit to `master`, because the branch rule of `master` requires "CI passed" for each new commit.
+- So `package.json` on `master` keeps the version `0.0.0-development`. The job "Build and Push Docker Image" writes the released version into `package.json` before the build, so the image and the page `/tiles/` show the released version.
+- The notes of each release are on the [GitHub releases page](https://github.com/Greenstand/treetracker-tile-server/releases). `CHANGELOG.md` ends at version 4.38.4.
+- A merge to `next` makes a prerelease, for example `4.39.0-next.1`.
+- semantic-release pushes the tag before it creates the GitHub release. If the job "Release" fails between the two (for example on an error of the GitHub API), "Re-run failed jobs" builds and deploys the version, but it does not create the missing GitHub release. Then a maintainer creates it: `gh release create v<version> --verify-tag --generate-notes -R Greenstand/treetracker-tile-server` (add `--prerelease` for a version of `next`).
 
 ## Deploying
 
