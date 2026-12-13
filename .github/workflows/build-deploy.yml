@@ -1,15 +1,22 @@
 # This workflow runs on each push to a release branch. It follows
 # dev-build-release.yaml of treetracker-web-map-client, with the changes that
 # this repo needs.
-# The job "Release" runs semantic-release. The jobs "Build and Push Docker
-# Image" and "Deploy to dev" run only for a release. A push with no release
-# (for example a ci, docs, test, or chore commit) builds no image and deploys
-# nothing. So the image of a version never changes, and dev runs the code and
-# the manifests of a version tag. A change only to deployment/ needs a commit
-# type that makes a release, for example fix.
+# The job "Release" runs semantic-release. It pushes the version tag, but no
+# commit: the branch rule of master requires the check "CI passed" for each
+# new commit, and a commit of the release would not have it. So package.json
+# on master keeps the version 0.0.0-development, and the job "Build and Push
+# Docker Image" writes the released version into the image.
+# The jobs "Build and Push Docker Image" and "Deploy to dev" run only for a
+# release. A push with no release (for example a ci, docs, test, or chore
+# commit) builds no image and deploys nothing. So the image of a version never
+# changes, and dev runs the code and the manifests of a version tag. A change
+# only to deployment/ needs a commit type that makes a release, for example
+# fix.
 # When a job fails, use "Re-run failed jobs". A re-run of the job "Release"
 # finds the version tag of an earlier run of the same commit, so the build and
-# the deploy still run. A re-run of an older run deploys its older version.
+# the deploy still run. It does not create a GitHub release that is missing:
+# CONTRIBUTING.md, section "Releases", has the command. A re-run of an older
+# run deploys its older version.
 
 name: Tile Server CI/CD
 
@@ -37,11 +44,10 @@ jobs:
     name: Release
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # semantic-release pushes the release commit and the version tag, creates
-    # the GitHub release, and comments on the released issues and pull
-    # requests.
+    # semantic-release pushes the version tag, creates the GitHub release, and
+    # comments on the released issues and pull requests. It pushes no commit.
     permissions:
-      contents: write # the release commit, the version tag and the GitHub release
+      contents: write # the version tag and the GitHub release
       issues: write # the comments on the released issues
       pull-requests: write # the comments on the released pull requests
     if: |
@@ -50,10 +56,8 @@ jobs:
     steps:
       # The pushed commit. When the branch already has a newer commit,
       # semantic-release makes no release here, and the run of the newer
-      # commit releases. When the newer commit arrives during this run, the
-      # push of the release commit fails, and the run of the newer commit
-      # releases. The git config keeps no token: semantic-release pushes with
-      # GITHUB_TOKEN of its own step.
+      # commit releases. The git config keeps no token: semantic-release
+      # pushes the tag with GITHUB_TOKEN of its own step.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -62,33 +66,58 @@ jobs:
         with:
           node-version: '20.x'
       # semantic-release needs no project packages: the package is private, so
-      # the npm plugin publishes nothing. .releaserc also uses the plugins git
-      # and changelog, which semantic-release does not include.
+      # the npm plugin publishes nothing. The image is built in the next job.
       - name: Install semantic-release
-        run: npm install --global --no-fund --no-audit semantic-release@24.2.9 @semantic-release/git@10.0.1 @semantic-release/changelog@6.0.3
+        run: npm install --global --no-fund --no-audit semantic-release@24.2.9
       - run: semantic-release --debug
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # A release exists when the release commit of the pushed commit has a
-      # version tag. The release commit is a child of the pushed commit.
-      # semantic-release makes it in this run, or it made it in an earlier run
-      # of the same commit (then this run is a re-run). Without a tag the
-      # version is empty, and the jobs after this one do not run. A tag that
-      # does not have the form of a version stops the job.
+      # A release exists when this commit has a version tag of this branch:
+      # semantic-release made it in this run, or in an earlier run of the same
+      # commit (then this run is a re-run). Without a tag the version is
+      # empty, and the jobs after this one do not run.
+      # A commit can have 2 version tags: a commit of next that arrives on
+      # master unchanged gets a prerelease tag and a release tag. git sorts a
+      # prerelease tag before its release tag. So the step takes only a tag in
+      # the form of the versions of this branch, and it reads that form from
+      # .releaserc: x.y.z on a release branch, x.y.z-<name>.n on a prerelease
+      # branch (<name> is the value of "prerelease", or the branch name for
+      # true). For a tag format or a branch that it does not know, the step
+      # stops, so that a release never ends with no image and a green run.
       - name: get-released-version
         id: released-version
+        env:
+          BRANCH: ${{ github.ref_name }}
         run: |
-          tag=""
-          while read -r t; do
-            if [ "$(git rev-parse "$t^{commit}^")" = "$GITHUB_SHA" ]; then
-              tag="$t"
-              break
-            fi
-          done < <(git tag --list 'v[0-9]*' --contains "$GITHUB_SHA" --sort=-version:refname)
-          if [ -n "$tag" ] && [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::The tag of the release commit is not a version."
+          # shellcheck disable=SC2016 # the literal tag format of semantic-release
+          tag_format="$(jq -r '.tagFormat // "v${version}"' .releaserc)"
+          # shellcheck disable=SC2016 # the literal tag format of semantic-release
+          if [ "$tag_format" != 'v${version}' ]; then
+            echo "::error::.releaserc has a tagFormat that this step does not know."
             exit 1
           fi
+          prerelease="$(jq -r --arg branch "$BRANCH" '
+            [.branches[] | if type == "string" then {name: .} else . end | select(.name == $branch)]
+            | if length == 1 then (.[0].prerelease // false | tostring) else "" end' .releaserc)"
+          case "$prerelease" in
+            "")
+              echo "::error::${BRANCH} is not a release branch of .releaserc."
+              exit 1
+              ;;
+            false) form='^v[0-9]+\.[0-9]+\.[0-9]+$' ;;
+            *)
+              name="$prerelease"
+              if [ "$name" = true ]; then
+                name="$BRANCH"
+              fi
+              if [[ ! "$name" =~ ^[0-9A-Za-z-]+$ ]]; then
+                echo "::error::The prerelease name of ${BRANCH} in .releaserc is not a plain word."
+                exit 1
+              fi
+              form="^v[0-9]+\.[0-9]+\.[0-9]+-${name}\.[0-9]+\$"
+              ;;
+          esac
+          tag="$(git tag --points-at HEAD --list 'v[0-9]*' --sort=-version:refname | grep -E "$form" | head -n 1 || true)"
           echo "released-version=${tag#v}" >> "$GITHUB_OUTPUT"
     outputs:
       bumped_version: ${{ steps.released-version.outputs.released-version }}
@@ -101,13 +130,27 @@ jobs:
     # Only for a release. The job "deploy" needs this job, so it is skipped too.
     if: needs.release.outputs.bumped_version != ''
     steps:
-      # The release commit of the version tag. The Docker build copies the
-      # checkout with .git, because make release_base uses git to get the
-      # submodules in deps/.
+      # The commit of the version tag. The Docker build copies the checkout
+      # with .git, because make release_base uses git to get the submodules in
+      # deps/.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: v${{ needs.release.outputs.bumped_version }}
           persist-credentials: false
+      # Node.js for npm version. No cache: this job pushes the image.
+      # https://github.com/actions/setup-node
+      - name: Use Node.js 20.x
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '20.x'
+          package-manager-cache: false
+      # package.json on master has a neutral version. The page /tiles/ of the
+      # server prints the version of package.json, so the image gets the
+      # released version. npm also writes it into package-lock.json.
+      - name: Set the released version in package.json
+        run: npm version "$RELEASED_VERSION" --no-git-tag-version
+        env:
+          RELEASED_VERSION: ${{ needs.release.outputs.bumped_version }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f211e3e9ded2d9377c8cadc4489a4e38014bc4c9 # v1.7.0
       - name: Login to DockerHub
