@@ -36,7 +36,7 @@ class SQLCase4{
           ELSE count || ''
           END AS count_text,
           NULL as zoom_to
-          FROM clusterz
+          FROM clusters
           WHERE zoom_level = 14 
           ${this.getBoundingBoxQuery()}
         `;
