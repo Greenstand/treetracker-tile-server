@@ -1,6 +1,6 @@
-# The tests of each pull request and of the branch master: the Jest tests of
-# the tile server in the image that the Dockerfile builds, and the final job
-# "CI passed". CONTRIBUTING.md explains the checks.
+# The tests of each pull request and of the branch master: the Jest tests and
+# the end-to-end checks of the tile server in the image that the Dockerfile
+# builds, and the final job "CI passed". CONTRIBUTING.md explains the checks.
 name: CI checks
 
 # The release branches. Keep these lists the same as the branches of
@@ -36,7 +36,7 @@ jobs:
   # The tests run in the image that ships, with the native Mapnik module that
   # the image builds. Some tests render real tiles with it.
   tests-in-image:
-    name: Jest tests in the image
+    name: Tests in the image
     runs-on: ubuntu-latest
     # The image build takes about 5 minutes in the release workflow.
     timeout-minutes: 30
@@ -56,6 +56,12 @@ jobs:
       # No network: no test may read a database or an outside service.
       - name: Run the Jest tests
         run: docker run --rm --network none --env CI=true tile-server:ci npm run jest -- --ci
+
+      # The server of the image against PostGIS, directly and through pgpool
+      # with its query cache on, with the seed e2e/seed.sql: each SQL
+      # statement of a tile runs for real.
+      - name: Run the end-to-end checks
+        run: bash e2e/run.sh tile-server:ci
 
   # One check that a branch rule can require. It fails when a job above
   # fails, is cancelled or is skipped.
