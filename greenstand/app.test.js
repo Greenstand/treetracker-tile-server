@@ -3,6 +3,7 @@
  * stubs: the native Mapnik module and the PostgreSQL pool.
  */
 const http = require("http");
+const util = require("util");
 const request = require("supertest");
 
 const SECRET = "secret detail from the database or Mapnik";
@@ -21,6 +22,8 @@ const mockMapnik = {
   heldRenders: [],
   /** the maps built (the calls of fromString) */
   built: 0,
+  /** @type {string | undefined} the Mapnik style of the last map built */
+  lastStyle: undefined,
   /** @type {Array<"build" | "clear">} the builds and the clear calls, in order */
   events: [],
   /** @type {string[] | undefined} the fields of the last grid render */
@@ -43,12 +46,13 @@ jest.mock(
         return [];
       }
       /**
-       * @param {string} _xml
+       * @param {string} xml
        * @param {object} _options
        * @param {(error: Error | null, map?: Map) => void} callback
        */
-      fromString(_xml, _options, callback) {
+      fromString(xml, _options, callback) {
         mockMapnik.built += 1;
+        mockMapnik.lastStyle = xml;
         mockMapnik.events.push("build");
         mockChanged();
         if (mockMapnik.mapFails) {
@@ -157,6 +161,14 @@ jest.mock("pg", () => {
   const actual = jest.requireActual("pg");
   class Pool {
     /**
+     * Keeps its settings, with the connection string, as the real pool does.
+     * @param {object} [options]
+     */
+    constructor(options) {
+      this.options = { ...options };
+    }
+
+    /**
      * @param {string | { text: string }} query
      * @returns {Promise<{ rows: never[] }>}
      */
@@ -218,14 +230,19 @@ function setEnvironment(settings) {
  * and render limit settings (undefined: the setting is not set).
  * @param {string | undefined} cacheControl
  * @param {Omit<Settings, "TILE_CACHE_CONTROL">} [settings]
+ * @param {"trace" | "debug" | "info" | "warn" | "error"} [logLevel] the level
+ *   of the new copy of loglevel (undefined: its default level)
  * @returns {import("http").RequestListener}
  */
-function loadApp(cacheControl, settings = {}) {
+function loadApp(cacheControl, settings = {}, logLevel = undefined) {
   const saved = setEnvironment({ ...settings, TILE_CACHE_CONTROL: cacheControl });
   try {
     /** @type {import("http").RequestListener | undefined} */
     let app;
     jest.isolateModules(() => {
+      // The new copy of loglevel writes to the console methods of this
+      // moment, also to the console stubs of a test.
+      if (logLevel !== undefined) require("loglevel").setLevel(logLevel, false);
       app = require("./app");
     });
     if (!app) throw new Error("the app did not load");
@@ -371,6 +388,20 @@ const routes = [
 // A valid value with all 4 allowed directives.
 const CACHE_CONTROL =
   "max-age=3600, s-maxage=82800, stale-while-revalidate=604800, stale-if-error=604800";
+
+// Each test starts with the first values of the stub switches. A describe
+// sets the switches that it needs in its own beforeEach, which runs after
+// this one.
+beforeEach(() => {
+  mockMapnik.mapFails = true;
+  mockMapnik.renderFails = false;
+  mockMapnik.encodeFails = false;
+  mockMapnik.badOutput = false;
+  mockMapnik.holdRenders = false;
+  mockMapnik.lastStyle = undefined;
+  mockPg.holdQueries = false;
+  mockPg.queryFails = false;
+});
 
 describe("tile routes", () => {
   beforeEach(() => {
@@ -891,6 +922,107 @@ describe("the render limit", () => {
       );
       expect(statuses).toEqual([500, 500]);
       expect(mockMapnik.events).toEqual(["build", "clear", "build", "clear"]);
+    });
+  });
+});
+
+describe("the log", () => {
+  const USER = "not-a-real-user";
+  const PASSWORD = "not-a-real-password";
+  /** @type {Array<"log" | "info" | "warn" | "error" | "debug" | "trace">} */
+  const consoleMethods = ["log", "info", "warn", "error", "debug", "trace"];
+  /** @type {string | undefined} */
+  let savedUrl;
+  /** @type {jest.SpyInstance[]} */
+  let spies = [];
+
+  beforeEach(() => {
+    savedUrl = process.env.DB_URL;
+    process.env.DB_URL = `postgresql://${USER}:${PASSWORD}@db.example.org:25060/treetracker`;
+    spies = consoleMethods.map((method) => jest.spyOn(console, method).mockImplementation(() => {}));
+  });
+
+  afterEach(() => {
+    for (const spy of spies) spy.mockRestore();
+    if (savedUrl === undefined) {
+      delete process.env.DB_URL;
+    } else {
+      process.env.DB_URL = savedUrl;
+    }
+  });
+
+  /**
+   * The log lines so far, as the console writes them.
+   * @returns {string[]}
+   */
+  function logLines() {
+    return spies.flatMap((spy) => spy.mock.calls.map((args) => util.format(...args)));
+  }
+
+  it("names the database by its host, port and name at the start", () => {
+    loadApp(undefined, {}, "trace");
+    expect(logLines()).toContainEqual(
+      expect.stringMatching(/^pool settings:db:db\.example\.org:25060\/treetracker; pool size: \d+$/),
+    );
+  });
+
+  it("does not contain the password or the user of the database at the start", () => {
+    loadApp(undefined, {}, "trace");
+    const lines = logLines();
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) {
+      expect(line).not.toContain(PASSWORD);
+      expect(line).not.toContain(USER);
+    }
+  });
+
+  /**
+   * The text of an answer: a JSON or text body, or the bytes of a tile.
+   * @param {import("supertest").Response} response
+   * @returns {string}
+   */
+  function answerText(response) {
+    return typeof response.text === "string" ? response.text : Buffer.from(response.body).toString("latin1");
+  }
+
+  // At zoom 16 and higher, the Mapnik style has the database settings, with
+  // the password: Mapnik reads the trees itself.
+  describe.each([
+    ["the tile is drawn", null, 200],
+    ["the map fails to build", "mapFails", 500],
+    ["the render fails", "renderFails", 500],
+    ["the encode fails", "encodeFails", 500],
+    ["the tile cannot be sent", "badOutput", 500],
+  ])("when %s", (_case, failure, status) => {
+    const tiles = [
+      "/16/32768/32768.png",
+      "/new/16/32768/32768.png",
+      "/16/32768/32768.grid.json",
+      "/new/16/32768/32768.grid.json",
+    ];
+
+    beforeEach(() => {
+      mockMapnik.mapFails = failure === "mapFails";
+      mockMapnik.renderFails = failure === "renderFails";
+      mockMapnik.encodeFails = failure === "encodeFails";
+      mockMapnik.badOutput = failure === "badOutput";
+    });
+
+    // The error text of real Mapnik for a failed connection names the
+    // database user (not the password); the stubs here give no such text, so
+    // the user is checked only in the lines of the app.
+    it.each(tiles)("%s has no password or user of the database in the log or the answer", async (tile) => {
+      const app = loadApp(undefined, {}, "trace");
+      // Only the lines of the tile request, not the start lines.
+      for (const spy of spies) spy.mockClear();
+      const response = await request(app).get(`${tile}?icon=ptk-b`);
+      expect(response.status).toBe(status);
+      expect(mockMapnik.lastStyle).toContain(PASSWORD);
+      expect(logLines().length).toBeGreaterThan(0);
+      for (const text of [answerText(response), ...logLines()]) {
+        expect(text).not.toContain(PASSWORD);
+        expect(text).not.toContain(USER);
+      }
     });
   });
 });

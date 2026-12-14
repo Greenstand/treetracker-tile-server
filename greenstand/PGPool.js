@@ -21,7 +21,10 @@ class PGPool{
   constructor(options){
     this.options = {
       ...{ cacheSize: 10000, cacheExpire: 1000 * 60 * 4, }, ...options, };
-    log.warn("set the pg pool by:", this.options); this.cache = new LRU({
+    // Only the cache settings: the pool holds the database address with its
+    // password.
+    log.warn("set the pg pool by: cacheSize %d, cacheExpire %d", this.options.cacheSize, this.options.cacheExpire);
+    this.cache = new LRU({
       max: this.options.cacheSize,
       maxAge: this.options.cacheExpire,
     });
