@@ -5,6 +5,7 @@ const log = require("loglevel");
 const cors = require("cors");
 const { Pool} = require('pg');
 const {Config} = require("./config");
+const { connectionLabel } = require("./connectionLabel");
 const { checkTileRequest } = require("./tileRequest");
 const {
   createRenderLimit,
@@ -124,7 +125,7 @@ function handleTileError(res, e) {
 
 const connectionString = process.env.DB_URL;
 const max = process.env.PG_POOL_SIZE && parseInt(process.env.PG_POOL_SIZE) || 10;
-log.info("pool settings:db:%s; pool size: %d", connectionString, max);
+log.info("pool settings:db:%s; pool size: %d", connectionLabel(connectionString), max);
 const pool = new Pool({ 
   connectionString,
   max,

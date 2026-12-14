@@ -37,9 +37,12 @@ db="${prefix}-postgis"
 pool="${prefix}-pgpool"
 server="${prefix}-server"
 
-# A new password for each run. The server writes its database address to its
-# log, so the log is printed only with the password masked.
+# A new password for each run. check_log fails when the log of the server has
+# it. Each log that a failed check prints has the password masked.
 password=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
+
+# The database address (host:port) of the running server.
+server_db=""
 
 pause() {
   sleep "$1"
@@ -70,6 +73,7 @@ print_errors() {
 
 # Starts the tile server on the database address $1 and waits for it.
 start_server() {
+  server_db=$1
   docker run -d --name "${server}" --network "${net}" \
     -e PORT=3000 \
     -e "DB_URL=postgresql://postgres:${password}@$1/postgres" \
@@ -109,6 +113,40 @@ check() {
     print_log "${server}"
     return 1
   fi
+}
+
+# Checks the whole log of the server after the start and the probes: no line
+# has the password, and the start line names the database by its address and
+# name only. The probes of zoom 16 and higher make Mapnik open its own
+# database connections, so their log lines are part of the check. It stops the
+# server first, so that the log is complete; stop_server then removes it.
+check_log() {
+  local log found=0
+  docker stop --time 10 "${server}" > /dev/null
+  if ! log=$(docker logs "${server}" 2>&1); then
+    # The text can be a part of the log before the error: print only its last
+    # line, with the password masked.
+    local last=${log##*$'\n'}
+    echo "e2e: could not read the log of the server: ${last//"${password}"/***}" >&2
+    return 1
+  fi
+  # grep exits with 0 for a match, 1 for no match, and 2 for an error.
+  grep -aqF -- "${password}" <<< "${log}" || found=$?
+  if ((found == 0)); then
+    echo "e2e: the log of the server has the database password, in these lines (masked):" >&2
+    grep -anF -- "${password}" <<< "${log}" | sed "s/${password}/***/g" | cut -c 1-200 | head -n 5 >&2 || true
+    return 1
+  fi
+  if ((found != 1)); then
+    echo "e2e: could not search the log of the server (grep exit ${found})" >&2
+    return 1
+  fi
+  if ! grep -aqF -- "pool settings:db:${server_db}/postgres;" <<< "${log}"; then
+    echo "e2e: the start line of the server does not name the database ${server_db}/postgres:" >&2
+    grep -aF -- "pool settings:" <<< "${log}" | sed "s/${password}/***/g" | cut -c 1-200 | head -n 2 >&2 || true
+    return 1
+  fi
+  echo "== the log of the server has no copy of the database password and names the database"
 }
 
 # Checks that the probes used both forms of an organization map: the server
@@ -181,6 +219,7 @@ fi
 start_server "${db}:5432"
 check "the server reads the database directly" server-direct
 check_organization_forms
+check_log
 stop_server
 
 # The number of lines of the database log.
@@ -204,6 +243,7 @@ for round in 1 2; do
   first_line=$(($(db_log_lines) + 1))
   start_server "${pool}:9999"
   check "the server reads through pgpool with its query cache on (round ${round})" "server-pgpool-${round}"
+  check_log
   stop_server
   statements=$(cacheable_statements "${first_line}")
   round_statements+=("$(grep -c '^|' <<< "${statements}" || true)")
