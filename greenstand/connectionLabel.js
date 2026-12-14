@@ -1,9 +1,10 @@
 /*
- * A label of the database address for the log.
+ * The one plain form of the database address, and its label for the log.
  *
  * DB_URL holds the user and the password of the database, so no log line
  * takes it. A log line takes connectionLabel(DB_URL): the host, the port and
- * the database name.
+ * the database name. plainAddress(DB_URL) gives the parts of the plain form;
+ * the server starts only with an address of that form (databaseSettings.js).
  */
 
 const net = require('net');
@@ -31,6 +32,29 @@ const PARAMETERS = '(?:[!-"$&-?A-\\[\\]-~]|%[0-9A-Fa-f]{2})*';
 const ADDRESS = new RegExp(
   `^postgres(?:ql)?://(${USER})(?::(${PASSWORD}))?@(${HOST}):(${PORT})/(${DATABASE})(?:\\?(${PARAMETERS}))?$`,
 );
+
+// The codes of the characters that pg (the URL parser of Node 14) ignores at
+// the start and at the end of an address, for example the line break at the
+// end of a value from a file: a tab, LF, a form feed, CR, U+00A0 and U+FEFF.
+// pg does not ignore a space there: it reads it as a part of the address.
+const IGNORED_END_CODES = new Set([0x09, 0x0a, 0x0c, 0x0d, 0xa0, 0xfeff]);
+
+/**
+ * The address without the characters that pg ignores at its ends.
+ * @param {string} address
+ * @returns {string}
+ */
+function withoutIgnoredEnds(address) {
+  let start = 0;
+  let end = address.length;
+  while (start < end && IGNORED_END_CODES.has(address.charCodeAt(start))) {
+    start += 1;
+  }
+  while (end > start && IGNORED_END_CODES.has(address.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return address.slice(start, end);
+}
 
 /**
  * Tells if each escape of a text decodes to UTF-8, as pg needs.
@@ -61,20 +85,29 @@ function plainHost(host) {
 }
 
 /**
- * Gives the host, the port and the database name of a database address, for
- * example "db.example.org:5432/treetracker", with no user, password or
- * parameter. Gives a fixed text, and no part of the value, for an address of
- * another form (see ADDRESS), for an address that pg cannot read or reads in
- * another way (an escape that is not UTF-8, a port that is not 1 to 65535, a
- * host that is not plain), and for an address with a "host" parameter, which
- * pg takes in place of the host.
- * @param {string | undefined} address the database address (DB_URL)
- * @returns {string}
+ * The parts of a database address.
+ * @typedef {object} PlainAddress
+ * @property {string} user the user, decoded
+ * @property {string} password the password, decoded ("" when there is none)
+ * @property {string} host the host, in lower case
+ * @property {number} port
+ * @property {string} database the database name
  */
-function connectionLabel(address) {
-  const parts = ADDRESS.exec(address || '');
+
+/**
+ * Gives the parts of a database address of the one plain form (see ADDRESS),
+ * with the characters that pg ignores at its ends (see IGNORED_END_CODES).
+ * Gives null for an address of another form, for an address that pg cannot
+ * read or reads in another way (an escape that is not UTF-8, a port that is
+ * not 1 to 65535, a host that is not plain), and for an address with a
+ * "host" parameter, which pg takes in place of the host.
+ * @param {string | undefined} address the database address (DB_URL)
+ * @returns {PlainAddress | null}
+ */
+function plainAddress(address) {
+  const parts = ADDRESS.exec(withoutIgnoredEnds(address ?? ''));
   if (!parts) {
-    return NOT_SHOWN;
+    return null;
   }
   // ADDRESS always gives the user, the host, the port and the database. The
   // defaults are only for the type check.
@@ -96,9 +129,31 @@ function connectionLabel(address) {
     portNumber > 65535 ||
     (parameters !== undefined && new URLSearchParams(parameters).has('host'))
   ) {
-    return NOT_SHOWN;
+    return null;
   }
-  return `${host.toLowerCase()}:${portNumber}/${database}`;
+  return {
+    user: decodeURIComponent(user),
+    password: decodeURIComponent(password),
+    host: host.toLowerCase(),
+    port: portNumber,
+    database,
+  };
 }
 
-module.exports = { connectionLabel };
+/**
+ * Gives the host, the port and the database name of a database address, for
+ * example "db.example.org:5432/treetracker", with no user, password or
+ * parameter. Gives a fixed text, and no part of the value, for an address
+ * that is not of the plain form (see plainAddress).
+ * @param {string | undefined} address the database address (DB_URL)
+ * @returns {string}
+ */
+function connectionLabel(address) {
+  const plain = plainAddress(address);
+  if (!plain) {
+    return NOT_SHOWN;
+  }
+  return `${plain.host}:${plain.port}/${plain.database}`;
+}
+
+module.exports = { connectionLabel, plainAddress };

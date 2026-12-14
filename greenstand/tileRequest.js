@@ -56,6 +56,10 @@ const QUERY_CHECKS = {
 
 const QUERY_KEYS = /** @type {TileQueryKey[]} */ (Object.keys(QUERY_CHECKS));
 
+// The zoom levels of the tiles. The server has no tile at zoom 0: the SQL
+// builders need a zoom level of 1 or more, and the web map asks for zoom 2
+// and higher.
+const MIN_ZOOM = 1;
 const MAX_ZOOM = 22;
 
 /**
@@ -86,7 +90,7 @@ function checkTileQuery(query) {
 function checkTileCoordinates({ z, x, y }) {
   const [zoom, column, row] = [z, x, y].map((value) => (/^\d{1,8}$/.test(value) ? Number(value) : NaN));
   const size = 2 ** zoom;
-  if (!(zoom <= MAX_ZOOM) || !(column < size) || !(row < size)) {
+  if (!(zoom >= MIN_ZOOM && zoom <= MAX_ZOOM) || !(column < size) || !(row < size)) {
     throw new TileRequestError("bad tile coordinates");
   }
   return { z: zoom, x: column, y: row };

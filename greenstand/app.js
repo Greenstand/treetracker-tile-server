@@ -6,6 +6,8 @@ const cors = require("cors");
 const { Pool} = require('pg');
 const {Config} = require("./config");
 const { connectionLabel } = require("./connectionLabel");
+const { readDatabaseSettings } = require("./databaseSettings");
+const { redactor, installLogRedaction } = require("./logRedaction");
 const { checkTileRequest } = require("./tileRequest");
 const {
   createRenderLimit,
@@ -20,6 +22,15 @@ const ALLOWED_CACHE_DIRECTIVES = [
   "stale-while-revalidate",
   "stale-if-error",
 ];
+
+// The settings of the database address, as pg reads them. An address that is
+// not of the plain form postgresql://user:password@host:port/database, or
+// that pg reads in another way, stops the server at startup
+// (databaseSettings.js). From here on, each log line has no copy of the
+// address or the password, and no user of a login error.
+const connectionString = process.env.DB_URL;
+const databaseSettings = readDatabaseSettings(connectionString);
+installLogRedaction(log, redactor(databaseSettings, connectionString));
 
 /**
  * Reads the TILE_CACHE_CONTROL setting. An empty or missing setting gives no
@@ -123,7 +134,6 @@ function handleTileError(res, e) {
 }
 
 
-const connectionString = process.env.DB_URL;
 const max = process.env.PG_POOL_SIZE && parseInt(process.env.PG_POOL_SIZE) || 10;
 log.info("pool settings:db:%s; pool size: %d", connectionLabel(connectionString), max);
 const pool = new Pool({ 

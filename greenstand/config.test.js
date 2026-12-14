@@ -166,9 +166,98 @@ describe('Config.getXMLString', () => {
         /<Parameter name="table"><!\[CDATA\[\((.*?)\) as cdbq\]\]><\/Parameter>/s,
       );
       expect(table).not.toBeNull();
-      expect(table[1]).toMatch(sql);
+      expect(table?.[1]).toMatch(sql);
       expect(xml).not.toContain('[object Object]');
-      expect(xml).toContain('<![CDATA[made-up]]>');
+      expect(xml).toContain(`<Parameter name="password">'made-up'</Parameter>`);
+    },
+  );
+
+  // The characters that the old regex of config.js and String.replace broke:
+  // an "@", a ":" and a "/" in the password, "$&" (a replacement pattern), a
+  // space and a quote; and the name postgres:// of the address.
+  it('puts the settings that pg reads from DB_URL into the style of zoom 16', async () => {
+    const password = "a@b:c/d$&e f'g";
+    process.env.DB_URL = `postgres://tile:${encodeURIComponent(
+      password,
+    )}@db.example.org:5432/treetracker`;
+    const xml = await new Config(fakePool(10)).getXMLString({
+      zoomLevel: 16,
+      bounds: BOUNDS,
+    });
+    expect(xml).toContain(`<Parameter name="user">'tile'</Parameter>`);
+    expect(xml).toContain(
+      `<Parameter name="host">'db.example.org'</Parameter>`,
+    );
+    expect(xml).toContain(`<Parameter name="port">'5432'</Parameter>`);
+    expect(xml).toContain(
+      String.raw`<Parameter name="password">'a@b:c/d$&amp;e f\'g'</Parameter>`,
+    );
+    expect(xml).toContain(`<Parameter name="dbname">'treetracker'</Parameter>`);
+  });
+
+  it('puts the SQL into the table of the style of zoom 16, also when a setting has the text of its placeholder', async () => {
+    process.env.DB_URL = `postgresql://tile:${encodeURIComponent(
+      'select * from trees',
+    )}@db.example.org:5432/treetracker`;
+    const xml = await new Config(fakePool(10)).getXMLString({
+      zoomLevel: 16,
+      bounds: BOUNDS,
+    });
+    expect(xml).toContain(
+      `<Parameter name="password">'select * from trees'</Parameter>`,
+    );
+    expect(xml).toMatch(
+      /<Parameter name="table"><!\[CDATA\[\(.*case2 tile.*\) as cdbq\]\]><\/Parameter>/s,
+    );
+  });
+});
+
+describe('the cache settings of the tile data', () => {
+  beforeEach(() => {
+    delete process.env.CACHE_SIZE;
+    delete process.env.CACHE_EXPIRE;
+  });
+
+  afterEach(() => {
+    delete process.env.CACHE_SIZE;
+    delete process.env.CACHE_EXPIRE;
+  });
+
+  it.each([undefined, ''])(
+    'takes the defaults when CACHE_SIZE and CACHE_EXPIRE are %p',
+    (value) => {
+      if (value !== undefined) {
+        process.env.CACHE_SIZE = value;
+        process.env.CACHE_EXPIRE = value;
+      }
+      const { pgPool } = new Config(fakePool(0));
+      expect(pgPool.options).toMatchObject({
+        cacheSize: 10000,
+        cacheExpire: 240000,
+      });
+    },
+  );
+
+  it('takes the values of CACHE_SIZE and CACHE_EXPIRE', () => {
+    process.env.CACHE_SIZE = '100';
+    process.env.CACHE_EXPIRE = '60000';
+    const { pgPool } = new Config(fakePool(0));
+    expect(pgPool.options).toMatchObject({
+      cacheSize: 100,
+      cacheExpire: 60000,
+    });
+  });
+
+  it.each(['0', '-1', '1.5', 'abc', ' 10', '1e3', '0x10', '9007199254740992'])(
+    'stops the server at startup for the value %p',
+    (value) => {
+      process.env.CACHE_SIZE = value;
+      expect(() => new Config(fakePool(0))).toThrow(/^CACHE_SIZE is not valid/);
+      delete process.env.CACHE_SIZE;
+      process.env.CACHE_EXPIRE = value;
+      expect(() => new Config(fakePool(0))).toThrow(
+        /^CACHE_EXPIRE is not valid/,
+      );
     },
   );
 });

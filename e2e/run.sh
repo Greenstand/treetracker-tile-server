@@ -8,6 +8,14 @@
 #      so that the second time pgpool answers from its cache.
 # For each path, e2e/check.js requests real tiles of each map mode from the
 # running server and checks the PNG and the UTF grid.
+# Then 4 more rounds log in as a user whose name and password have the
+# characters that a database address escapes (a space, a quote, a backslash,
+# "@", ":", "/" and more):
+#   3. directly, with the right password: the checks of e2e/check.js pass;
+#   4. directly, with a wrong password: each tile answers 500, the log has no
+#      copy of the password and no user name, and the login errors of
+#      PostgreSQL and of Mapnik in the log show the user as "***";
+#   5. and 6. the same through pgpool, as a user with no backslash.
 #
 # The images of the database and of pgpool are pinned by digest. PostgreSQL 17
 # and PostGIS 3.5 are the versions of production; pgpool 4.2.2 is the version
@@ -41,6 +49,24 @@ server="${prefix}-server"
 # it. Each log that a failed check prints has the password masked.
 password=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
 
+# The user of rounds 3 and 4, and the characters after the password of each
+# run in the password of that user: a space, ' " \ @ : / ? # % & < > ]]> $&
+# $1 and an e with an acute accent. Each has its escaped form for the
+# database address. The user has a new token of letters and digits for each
+# run, so that each form of the user in a log (quoted for libpq, or escaped)
+# has the token: check_log fails when the log of the server has the token.
+# The user of rounds 5 and 6 (through pgpool) has the same token and password,
+# but no backslash: pgpool 4.2 does not find a user with a backslash in its
+# pool_passwd.
+user_token=$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')
+special_user=$(printf 'tile%s e2e\x27\\@' "${user_token}")
+special_user_escaped="tile${user_token}%20e2e%27%5C%40"
+pool_user=$(printf 'tile%s pool\x27@' "${user_token}")
+pool_user_escaped="tile${user_token}%20pool%27%40"
+# shellcheck disable=SC2016 # "$&" and "$1" are characters of the password, not expansions.
+special_password="${password}$(printf ' \x27"\\@:/?#%%&<>]]>$&$1\xc3\xa9')"
+special_password_escaped="${password}%20%27%22%5C%40%3A%2F%3F%23%25%26%3C%3E%5D%5D%3E%24%26%241%C3%A9"
+
 # The database address (host:port) of the running server.
 server_db=""
 
@@ -71,12 +97,16 @@ print_errors() {
   echo "----- end of the error lines of $1 -----"
 }
 
-# Starts the tile server on the database address $1 and waits for it.
+# Starts the tile server on the database address $1 and waits for it. $2 and
+# $3 are the user and the password in their escaped form (the default: the
+# user postgres and the password of the run).
 start_server() {
   server_db=$1
+  local user=${2:-postgres}
+  local user_password=${3:-${password}}
   docker run -d --name "${server}" --network "${net}" \
     -e PORT=3000 \
-    -e "DB_URL=postgresql://postgres:${password}@$1/postgres" \
+    -e "DB_URL=postgresql://${user}:${user_password}@$1/postgres" \
     -e PG_POOL_SIZE=20 \
     -e CACHE_SIZE=10000 \
     -e CACHE_EXPIRE=60000 \
@@ -99,11 +129,12 @@ start_server() {
 }
 
 # Runs the probes against the running server; prints the server log when a
-# probe fails. $1 is the name of the round, $2 the name of its log file.
+# probe fails. $1 is the name of the round, $2 the name of its log file, $3
+# an option of e2e/check.js (none: the probes of each map mode).
 check() {
   echo "== $1"
   local result=0
-  docker exec "${server}" node e2e/check.js http://127.0.0.1:3000 || result=$?
+  docker exec "${server}" node e2e/check.js http://127.0.0.1:3000 ${3:+"$3"} || result=$?
   if [[ -n "${E2E_LOG_DIR:-}" ]]; then
     mkdir -p "${E2E_LOG_DIR}"
     docker logs "${server}" 2>&1 | sed "s/${password}/***/g" > "${E2E_LOG_DIR}/$2.log"
@@ -116,12 +147,14 @@ check() {
 }
 
 # Checks the whole log of the server after the start and the probes: no line
-# has the password, and the start line names the database by its address and
-# name only. The probes of zoom 16 and higher make Mapnik open its own
-# database connections, so their log lines are part of the check. It stops the
-# server first, so that the log is complete; stop_server then removes it.
+# has the password or the user of rounds 3 to 6, and the start line names the
+# database by its address and name only. The probes of zoom 16 and higher
+# make Mapnik open its own database connections, so their log lines are part
+# of the check. Each argument is a text that the log must also have, for
+# example a failed login with the user as "***". It stops the server first, so
+# that the log is complete; stop_server then removes it.
 check_log() {
-  local log found=0
+  local log found=0 found_user=0 text
   docker stop --time 10 "${server}" > /dev/null
   if ! log=$(docker logs "${server}" 2>&1); then
     # The text can be a part of the log before the error: print only its last
@@ -141,12 +174,29 @@ check_log() {
     echo "e2e: could not search the log of the server (grep exit ${found})" >&2
     return 1
   fi
+  grep -aqF -- "${user_token}" <<< "${log}" || found_user=$?
+  if ((found_user == 0)); then
+    echo "e2e: the log of the server has the user of rounds 3 to 6, in these lines (masked):" >&2
+    grep -anF -- "${user_token}" <<< "${log}" | sed "s/${password}/***/g" | cut -c 1-200 | head -n 5 >&2 || true
+    return 1
+  fi
+  if ((found_user != 1)); then
+    echo "e2e: could not search the log of the server (grep exit ${found_user})" >&2
+    return 1
+  fi
   if ! grep -aqF -- "pool settings:db:${server_db}/postgres;" <<< "${log}"; then
     echo "e2e: the start line of the server does not name the database ${server_db}/postgres:" >&2
     grep -aF -- "pool settings:" <<< "${log}" | sed "s/${password}/***/g" | cut -c 1-200 | head -n 2 >&2 || true
     return 1
   fi
-  echo "== the log of the server has no copy of the database password and names the database"
+  for text in "$@"; do
+    if ! grep -aqF -- "${text}" <<< "${log}"; then
+      echo "e2e: the log of the server has no line with: ${text}" >&2
+      return 1
+    fi
+    echo "== the log of the server has: ${text}"
+  done
+  echo "== the log of the server has no copy of the database password or of the user of rounds 3 to 6, and names the database"
 }
 
 # Checks that the probes used both forms of an organization map: the server
@@ -195,13 +245,33 @@ if ((ready == 0)); then
 fi
 docker exec -i "${db}" psql -U postgres -q -v ON_ERROR_STOP=1 < "${here}/seed.sql"
 docker exec "${db}" psql -U postgres -A -t -c 'SELECT version()' -c 'SELECT postgis_lib_version()'
+# The users of rounds 3 to 6. psql quotes the names and the password.
+docker exec -i "${db}" psql -U postgres -q -v ON_ERROR_STOP=1 \
+  -v "user=${special_user}" -v "pool_user=${pool_user}" -v "password=${special_password}" <<'SQL'
+CREATE ROLE :"user" LOGIN PASSWORD :'password';
+GRANT pg_read_all_data TO :"user";
+CREATE ROLE :"pool_user" LOGIN PASSWORD :'password';
+GRANT pg_read_all_data TO :"pool_user";
+SQL
 
+# pgpool lets in only the users of its pool_passwd. Its entrypoint registers
+# each *_USERNAME and *_PASSWORD through an unquoted shell line, so the user of
+# rounds 5 and 6 goes in after the entrypoint and before pgpool starts: the
+# command of the container runs pg_enc with the key of the entrypoint, then
+# the start script of the image. The user and the password are arguments, not
+# shell text. The output of pg_enc is not printed: it can have the password.
+# shellcheck disable=SC2016 # "$1" and "$2" expand in the shell of the container.
 docker run -d --name "${pool}" --network "${net}" --shm-size=256m \
   -e "PGPOOL_PARAMS_BACKEND_HOSTNAME0=${db}" \
   -e POSTGRES_USERNAME=postgres -e "POSTGRES_PASSWORD=${password}" \
   -e PGPOOL_PARAMS_MEMORY_CACHE_ENABLED=on -e PGPOOL_PARAMS_MEMQCACHE_METHOD=shmem \
   -e PGPOOL_PARAMS_SR_CHECK_USER=postgres \
-  "${pool_image}" > /dev/null
+  "${pool_image}" bash -c '
+    /opt/pgpool-II/bin/pg_enc -k /opt/pgpool-II/etc/.pgpoolkey -m \
+      -f /opt/pgpool-II/etc/pgpool.conf -u "$1" "$2" > /dev/null 2>&1 \
+      || { echo "e2e: could not add the user of rounds 5 and 6 to pgpool" >&2; exit 1; }
+    exec /opt/pgpool-II/bin/start.sh
+  ' pgpool-e2e "${pool_user}" "${special_password}" > /dev/null
 started=0
 for _ in $(seq 1 30); do
   if docker logs "${pool}" 2>&1 | grep -q 'pgpool-II successfully started'; then
@@ -263,4 +333,33 @@ if ((round_statements[1] != 0)); then
   cut -c 1-100 <<< "${statements}" >&2
   exit 1
 fi
+
+start_server "${db}:5432" "${special_user_escaped}" "${special_password_escaped}"
+check "the server reads the database as a user whose name and password have escaped characters" server-special-user
+check_log
+stop_server
+
+# A wrong password: the password of round 3, then "-wrong".
+start_server "${db}:5432" "${special_user_escaped}" "${special_password_escaped}-wrong"
+check "the database refuses the login of the server" server-wrong-password --login-fails
+# A failed login of pg (zoom 2) and of Mapnik (zoom 16), each with the user
+# as "***".
+check_log 'get error when query db: error: password authentication failed for user "***"' \
+  'Postgis Plugin: FATAL:  password authentication failed for user "***"' 'user=*** '
+stop_server
+
+# Through pgpool, the path of production: a user with the same characters
+# (without the backslash), with the right password, then with the wrong one.
+start_server "${pool}:9999" "${pool_user_escaped}" "${special_password_escaped}"
+check "the server reads through pgpool as a user whose name and password have escaped characters" server-pgpool-special-user
+check_log
+stop_server
+
+start_server "${pool}:9999" "${pool_user_escaped}" "${special_password_escaped}-wrong"
+check "pgpool refuses the login of the server" server-pgpool-wrong-password --login-fails
+# The detail field of the error of pg (zoom 2), and the connection string of
+# Mapnik (zoom 16), each with the user as "***".
+# shellcheck disable=SC2016 # the backticks are a part of the text of the log.
+check_log 'detail: `username "***" or password does not exist in backend`' 'user=*** '
+stop_server
 echo "e2e: all checks passed"

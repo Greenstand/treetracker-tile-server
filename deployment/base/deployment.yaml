@@ -44,6 +44,11 @@ spec:
               value: "3000"
             - name: PG_POOL_SIZE
               value: "20"
+            # CACHE_SIZE is the most answers of tile data that a server keeps
+            # (greenstand/PGPool.js), and CACHE_EXPIRE the time in milliseconds that
+            # it keeps one. Each is a whole number of 1 or more; an empty value gives
+            # the default (10000 answers, 240000 ms). Any other value stops the server
+            # at startup.
             - name: CACHE_SIZE
               value: "10000"
             - name: CACHE_EXPIRE
@@ -84,6 +89,18 @@ spec:
             # number from 1 to 2147483647; an empty value gives the default 600000.
             - name: ORGANIZATION_TREES_CACHE_MS
               value: "600000"
+            # DB_URL is the database address, in the form
+            # postgresql://user:password@host:port/database[?parameters], with no
+            # host parameter. Escape each special character of the user and the
+            # password (for example "@" as %40, "/" as %2F). The user cannot have a
+            # ":" or a control character, and has at most 63 bytes; the password
+            # cannot have a NUL character. Use a password of ASCII characters: pg
+            # and libpq (Mapnik) can read some other characters in another way. A
+            # tab or a line break at the start or the end of DB_URL is ignored, as
+            # pg does. The pg pool reads DB_URL, and the Mapnik style of zoom 16
+            # and higher takes its host, port, user, password and database name as
+            # pg reads them (greenstand/databaseSettings.js); Mapnik takes no other
+            # parameter. An address of another form stops the server at startup.
             - name: DB_URL
               valueFrom:
                 secretKeyRef:

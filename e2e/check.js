@@ -9,6 +9,9 @@
 // and the feature of the grid (its id or its count), or nothing.
 //
 // Usage: node e2e/check.js <server address, for example http://127.0.0.1:3000>
+//   [--login-fails]
+// With --login-fails, it checks only that the tiles of zoom 2 and 16 answer
+// 500, for a server whose database login fails.
 // The exit code is 0 when all checks pass, else 1.
 const http = require('http');
 const path = require('path');
@@ -411,12 +414,64 @@ async function runProbe(server, probe) {
   return problems;
 }
 
-async function main() {
-  const [server] = process.argv.slice(2);
-  if (!server) {
-    process.stderr.write('usage: node e2e/check.js <server address>\n');
-    process.exit(2);
+// The tiles of --login-fails: the trees of zoom 2 (the server reads them)
+// and of zoom 16 (Mapnik reads them with its own connection).
+/** @type {Probe[]} */
+const LOGIN_PROBES = [
+  { name: 'all trees, zoom 2', z: 2, query: {}, expect: [{ ...A }] },
+  { name: 'all trees, zoom 16', z: 16, query: {}, expect: [{ ...tree[1] }] },
+];
+
+/**
+ * Checks that each tile of LOGIN_PROBES, PNG and grid, answers 500: the
+ * database refuses the login of the server.
+ * @param {string} server
+ * @returns {Promise<number>} the exit code
+ */
+async function checkLoginFails(server) {
+  const requests = LOGIN_PROBES.flatMap((probe) => {
+    const tile = tileOf(probe.z, probe.expect[0]);
+    return ['.png', '.grid.json'].map((ending) => ({
+      name: `${probe.name} ${ending}`,
+      address: tileAddress(server, probe, tile, ending),
+    }));
+  });
+  const answers = await Promise.all(
+    requests.map(async ({ name, address }) => ({
+      name,
+      status: (await get(address)).status,
+    })),
+  );
+  let failed = 0;
+  for (const { name, status } of answers) {
+    const ok = status === 500;
+    if (!ok) failed += 1;
+    process.stdout.write(
+      `${ok ? 'ok  ' : 'FAIL'} ${name}: HTTP ${status}, expected 500\n`,
+    );
   }
+  return failed === 0 ? 0 : 1;
+}
+
+/**
+ * Runs the checks of the arguments.
+ * @returns {Promise<number>} the exit code
+ */
+async function main() {
+  const args = process.argv.slice(2);
+  const loginFails = args.length === 2 && args[1] === '--login-fails';
+  if (
+    args.length < 1 ||
+    args.length > 2 ||
+    (args.length === 2 && !loginFails)
+  ) {
+    process.stderr.write(
+      'usage: node e2e/check.js <server address> [--login-fails]\n',
+    );
+    return 2;
+  }
+  const [server] = args;
+  if (loginFails) return checkLoginFails(server);
   let failed = 0;
   for (const probe of PROBES) {
     const begin = Date.now();
@@ -441,12 +496,16 @@ async function main() {
   process.stdout.write(
     `${PROBES.length - failed} of ${PROBES.length} probes passed\n`,
   );
-  process.exit(failed === 0 ? 0 : 1);
+  return failed === 0 ? 0 : 1;
 }
 
-main().catch((error) => {
-  process.stderr.write(
-    `e2e/check.js: ${error instanceof Error ? error.stack : String(error)}\n`,
-  );
-  process.exit(1);
-});
+main()
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((error) => {
+    const text =
+      error instanceof Error ? error.stack ?? error.message : String(error);
+    process.stderr.write(`e2e/check.js: ${text}\n`);
+    process.exitCode = 1;
+  });

@@ -1,112 +1,53 @@
-const path = require("path");
-const fs = require("fs");
 const { xml, xmlTree, xmlJson, xmlJsonForTree } = require("./xml");
 const { xml2, xmlTree2, xmlTree3, xmlJson2, xmlJson3, xmlJsonForTree2 } = require("./xml2");
 const Map = require("./Map");
 const log = require("loglevel");
 const PGPool = require("./PGPool");
 const { OrganizationTrees, organizationTreesSettings } = require("./organizationTrees");
+const { readDatabaseSettings, withDatabaseSettings } = require("./databaseSettings");
+const { readWholeNumber } = require("./renderLimit");
 
 
 //bigger than this value, dispaly tree points, rather than, clusters
 const ZOOM_LEVEL_THRETHOLD_OF_CLUSTER = 15;
 
-/*
- * setup the DB connection
+/**
+ * Reads the settings of the cache of the tile data: CACHE_SIZE, the number
+ * of answers, and CACHE_EXPIRE, the time of an answer in ms. An empty or
+ * missing setting gives the default of PGPool. Any other value that is not a
+ * whole number of 1 or more stops the server at startup.
+ * @param {Record<string, string | undefined>} environment the process environment
+ * @returns {{ cacheSize: number, cacheExpire: number }}
  */
-function replace(content) {
-  //       <Parameter name="user"><![CDATA[postgres]]></Parameter>
-  //       <Parameter name="host"><![CDATA[172.17.0.2]]></Parameter>
-  //       <Parameter name="port"><![CDATA[5432]]></Parameter>
-  //       <Parameter name="password"><![CDATA[greenstand]]></Parameter>
-  //       <Parameter name="type"><![CDATA[postgis]]></Parameter>
-  //       <Parameter name="extent"><![CDATA[-20037508.3,-20037508.3,20037508.3,20037508.3]]></Parameter>
-  //       <Parameter name="max_size"><![CDATA[10]]></Parameter>
-  //       <Parameter name="table"><![CDATA[(SELECT * FROM trees) as cdbq]]></Parameter>
-  //       <Parameter name="dbname"><![CDATA[treetracker_dev]]></Parameter>
-  const db_url = process.env.DB_URL;
-  const match = db_url.match(/postgresql:\/\/([^:]+):([^@]+)@([^:]+):(\d+)\/(\w+)/);
-  const db_user = match[1];
-  const db_port = match[4];
-  const db_password = match[2];
-  const db_database = match[5];
-  const db_host = match[3];
-  function config(str) {
-    str = str.replace(/postgres/, db_user);
-    str = str.replace(/172.17.0.2/, db_host);
-    str = str.replace(/5432/, db_port);
-    str = str.replace(/\[greenstand\]/, `[${db_password}]`);
-    str = str.replace(/treetracker_dev/, db_database);
-    return str;
-  }
-  const contentConfig = config(content);
-  return contentConfig;
-}
-
-function config() {
-  const define = path.join(__dirname, './layers/postgis.xml');
-  const content = fs.readFileSync(define).toString();
-  const newDefine = path.join(__dirname, './layers/postgis.prod.xml');
-
-  const contentConfig = replace(content);
-  fs.writeFileSync(newDefine, contentConfig);
-}
-
-function configFreetown() {
-  const define = path.join(__dirname, './layers/postgis.xml');
-  const content = fs.readFileSync(define).toString();
-  const newDefine = path.join(__dirname, './layers/postgis.freetown.prod.xml'); // this file does not exist
-
-  let contentConfig = replace(content);
-  contentConfig = contentConfig.replace("(SELECT * FROM trees) as cdbq",
-    `
-    (
-    /* sql case2 */
-    SELECT /* DISTINCT ON(trees.id) */
-    'point' AS type,
-    trees.id, trees.lat, trees.lon, trees.estimated_geometric_location
-    FROM trees
-    WHERE active = true
-    AND trees.id IN(
-    select distinct * from (
-    SELECT trees.id as id from trees
-    INNER JOIN (
-    SELECT id FROM planter
-    JOIN (
-    SELECT entity_id FROM getEntityRelationshipChildren(
-    (SELECT id FROM entity WHERE map_name = 'freetown')
-    )
-    ) org ON planter.organization_id = org.entity_id
-    ) planter_ids
-    ON trees.planter_id = planter_ids.id
-    union all
-    SELECT trees.id as id from trees
-    INNER JOIN (
-    SELECT id FROM planter
-    JOIN (
-    SELECT entity_id FROM getEntityRelationshipChildren(
-    (SELECT id FROM entity WHERE map_name = 'freetown')
-    )
-    ) org ON planter.organization_id = org.entity_id
-    ) planter_ids
-    ON trees.planter_id = planter_ids.id
-    ) t1
-    )
-    ) as cdbq
-    `);
-  fs.writeFileSync(newDefine, contentConfig);
+function cacheSettings(environment) {
+  return {
+    cacheSize: readWholeNumber(
+      "CACHE_SIZE",
+      environment.CACHE_SIZE,
+      PGPool.DEFAULT_CACHE_SIZE,
+      Number.MAX_SAFE_INTEGER,
+    ),
+    cacheExpire: readWholeNumber(
+      "CACHE_EXPIRE",
+      environment.CACHE_EXPIRE,
+      PGPool.DEFAULT_CACHE_EXPIRE_MS,
+      Number.MAX_SAFE_INTEGER,
+    ),
+  };
 }
 
 
 class Config {
-  constructor(pool, newIcons = false) {
+  constructor(pool) {
     this.pool = pool;
     const pgPool = new PGPool({
-      cacheSize: parseInt(process.env.CACHE_SIZE),
-      cacheExpire: parseInt(process.env.CACHE_EXPIRE),
+      ...cacheSettings(process.env),
       pool,
     });
     this.pgPool = pgPool;
+    // The database settings of the Mapnik style of zoom 16 and higher: the
+    // settings of the pg pool (app.js).
+    this.databaseSettings = readDatabaseSettings(process.env.DB_URL);
     // The tree ids of each organization map, for the cluster queries. A bad
     // setting stops the server at startup.
     this.organizationTrees = new OrganizationTrees(pool, organizationTreesSettings(process.env));
@@ -289,17 +230,18 @@ class Config {
         getXML({ icon, json: false, tree: true })
         :
         getXML({ icon, json: false, tree: false });
-      const xmlStringWithDB = replace(xmlTemplate);
       if (values.length > 0) {
         throw new Error("A query with bound values cannot go into the Mapnik style");
       }
       if (String(sql).includes("]]>")) {
         throw new Error("The SQL contains the end of a CDATA section, so it cannot go into the Mapnik style");
       }
-      result = xmlStringWithDB.replace(
+      // The SQL first: a database setting can have the text of its placeholder.
+      const xmlStringWithSql = xmlTemplate.replace(
         "select * from trees",
         () => sql,
       );
+      result = withDatabaseSettings(xmlStringWithSql, this.databaseSettings);
     }
     return result;
   }
@@ -308,8 +250,5 @@ class Config {
 }
 
 module.exports = {
-  config,
-  configFreetown,
-  replace,
   Config,
 };
