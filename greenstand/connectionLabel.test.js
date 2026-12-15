@@ -1,5 +1,64 @@
-const { connectionLabel } = require('./connectionLabel');
+const { parse } = require('pg-connection-string');
+const { connectionLabel, plainAddress } = require('./connectionLabel');
 const { Client } = require('pg');
+
+describe('plainAddress', () => {
+  it('gives the decoded user and password, the host in lower case, the port and the database', () => {
+    expect(
+      plainAddress(
+        'postgresql://t%20i:p%40ss:w@DB.Example.org:05432/treetracker?sslmode=require',
+      ),
+    ).toEqual({
+      user: 't i',
+      password: 'p@ss:w',
+      host: 'db.example.org',
+      port: 5432,
+      database: 'treetracker',
+    });
+  });
+
+  it('gives an empty password when the address has none', () => {
+    expect(
+      plainAddress('postgresql://tile@db.example.org:5432/treetracker'),
+    ).toMatchObject({ user: 'tile', password: '' });
+  });
+
+  it.each([
+    undefined,
+    '',
+    'postgresql://tile:made/up@db.example.org:5432/treetracker',
+    'postgresql://tile:made-up@db.example.org:70000/treetracker',
+  ])('gives null for %p', (address) => {
+    expect(plainAddress(address)).toBeNull();
+  });
+
+  const PLAIN = 'postgresql://tile:made-up@db.example.org:5432/treetracker';
+
+  it.each([
+    ['a line break at the end', `${PLAIN}\n`],
+    ['a carriage return and a line break at the end', `${PLAIN}\r\n`],
+    ['a tab at the start', `\t${PLAIN}`],
+    ['a form feed at the end', `${PLAIN}\f`],
+    ['U+00A0 at the end', `${PLAIN}${String.fromCharCode(0xa0)}`],
+    ['U+FEFF at the start', `${String.fromCharCode(0xfeff)}${PLAIN}`],
+  ])('ignores %s, as pg does', (_case, address) => {
+    expect(parse(address)).toEqual(parse(PLAIN));
+    expect(plainAddress(address)).toEqual(plainAddress(PLAIN));
+    expect(connectionLabel(address)).toBe('db.example.org:5432/treetracker');
+  });
+
+  it.each([
+    ['a space at the end', `${PLAIN} `],
+    ['a space at the start', ` ${PLAIN}`],
+    ['a vertical tab at the end', `${PLAIN}\v`],
+  ])(
+    'gives null for %s, which pg reads as a part of the address',
+    (_case, address) => {
+      expect(parse(address)).not.toEqual(parse(PLAIN));
+      expect(plainAddress(address)).toBeNull();
+    },
+  );
+});
 
 const USER = 'not-a-real-user';
 const PASSWORD = 'not-a-real-password';

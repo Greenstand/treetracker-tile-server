@@ -11,7 +11,17 @@ const { NO_QUERY_CACHE } = require("./sqls/noQueryCache");
  */
 
 class PGPool{
-  
+
+  /** The size of the LRU cache when the options give none. */
+  static get DEFAULT_CACHE_SIZE(){
+    return 10000;
+  }
+
+  /** The time of an answer in the cache, in ms, when the options give none. */
+  static get DEFAULT_CACHE_EXPIRE_MS(){
+    return 1000 * 60 * 4;
+  }
+
   /*
    * Options:
    *  cacheSize: the size of the LRU cache
@@ -20,7 +30,8 @@ class PGPool{
    */
   constructor(options){
     this.options = {
-      ...{ cacheSize: 10000, cacheExpire: 1000 * 60 * 4, }, ...options, };
+      ...{ cacheSize: PGPool.DEFAULT_CACHE_SIZE, cacheExpire: PGPool.DEFAULT_CACHE_EXPIRE_MS, },
+      ...options, };
     // Only the cache settings: the pool holds the database address with its
     // password.
     log.warn("set the pg pool by: cacheSize %d, cacheExpire %d", this.options.cacheSize, this.options.cacheExpire);
@@ -69,9 +80,13 @@ class PGPool{
     }
     this.inFlight.set(sql, [callback]);
     const begin = Date.now();
-    this.pool.query({
-      text: query.text,
-      values: query.values,
+    // A pool can also throw before it gives a promise: the catch below then
+    // gets that error too, so the in-flight entry never stays.
+    new Promise(resolve => {
+      resolve(this.pool.query({
+        text: query.text,
+        values: query.values,
+      }));
     }).then(result => {
       log.warn("get from db:%d, took time:%d", result.rows.length, Date.now() - begin);
       const resultHandled = handleResult? handleResult(result):result;

@@ -42,7 +42,8 @@
     "loglevel": "^1.7.1",
     "lru-cache": "^6.0.0",
     "mapnik-vector-tile": "3.0.1",
-    "node-addon-api": "~3.1.x"
+    "node-addon-api": "~3.1.x",
+    "pg-connection-string": "^2.4.0"
   },
   "bin": {
     "mapnik-index.js": "bin/mapnik-index.js",

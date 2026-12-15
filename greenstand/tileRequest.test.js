@@ -78,11 +78,13 @@ describe("tileRequest", () => {
 
     it("returns the coordinates as integers", () => {
       expect(checkTileCoordinates({ z: "10", x: "500", y: "300" })).toEqual({ z: 10, x: 500, y: 300 });
-      expect(checkTileCoordinates({ z: "0", x: "0", y: "0" })).toEqual({ z: 0, x: 0, y: 0 });
+      expect(checkTileCoordinates({ z: "1", x: "1", y: "1" })).toEqual({ z: 1, x: 1, y: 1 });
+      expect(checkTileCoordinates({ z: "22", x: "4194303", y: "0" })).toEqual({ z: 22, x: 4194303, y: 0 });
     });
 
-    it("refuses coordinates that are not on the tile grid", () => {
+    it("refuses coordinates that are not on the tile grid, and zoom 0", () => {
       const bad = [
+        { z: "0", x: "0", y: "0" },
         { z: "23", x: "0", y: "0" },
         { z: "10", x: "-1", y: "0" },
         { z: "10", x: "1024", y: "0" },

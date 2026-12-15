@@ -9,11 +9,13 @@ const request = require("supertest");
 const SECRET = "secret detail from the database or Mapnik";
 
 // The switches and the records of the Mapnik stub. mapFails: each map fails
-// to build. renderFails: each render fails. encodeFails: each png and grid
-// encode fails. badOutput: each rendered tile is a value that the response cannot
-// send. holdRenders: each render waits until the test releases it.
+// to build, with the error text mapError. renderFails: each render fails.
+// encodeFails: each png and grid encode fails. badOutput: each rendered tile
+// is a value that the response cannot send. holdRenders: each render waits
+// until the test releases it.
 const mockMapnik = {
   mapFails: true,
+  mapError: SECRET,
   renderFails: false,
   encodeFails: false,
   badOutput: false,
@@ -56,7 +58,7 @@ jest.mock(
         mockMapnik.events.push("build");
         mockChanged();
         if (mockMapnik.mapFails) {
-          callback(new Error(SECRET));
+          callback(new Error(mockMapnik.mapError));
         } else {
           callback(null, this);
         }
@@ -148,24 +150,29 @@ jest.mock(
 /** @type {string[]} */
 const mockQueries = [];
 
-// The switches and the record of the pool stub. holdQueries: each query
-// waits until the test releases it. queryFails: each query fails.
+// The switches and the records of the pool stub. holdQueries: each query
+// waits until the test releases it. queryFails: each query fails, with the
+// error text queryError.
 const mockPg = {
   holdQueries: false,
   queryFails: false,
+  queryError: SECRET,
   /** @type {Array<() => void>} the queries that wait for the test */
   heldQueries: [],
+  /** @type {object | undefined} the settings of the last pool */
+  poolOptions: undefined,
 };
 
 jest.mock("pg", () => {
   const actual = jest.requireActual("pg");
   class Pool {
     /**
-     * Keeps its settings, with the connection string, as the real pool does.
+     * Keeps its settings, as the real pool does.
      * @param {object} [options]
      */
     constructor(options) {
       this.options = { ...options };
+      mockPg.poolOptions = options;
     }
 
     /**
@@ -180,7 +187,7 @@ jest.mock("pg", () => {
           mockChanged();
         });
       }
-      if (mockPg.queryFails) throw new Error(SECRET);
+      if (mockPg.queryFails) throw new Error(mockPg.queryError);
       return { rows: [] };
     }
   }
@@ -394,6 +401,7 @@ const CACHE_CONTROL =
 // this one.
 beforeEach(() => {
   mockMapnik.mapFails = true;
+  mockMapnik.mapError = SECRET;
   mockMapnik.renderFails = false;
   mockMapnik.encodeFails = false;
   mockMapnik.badOutput = false;
@@ -401,6 +409,8 @@ beforeEach(() => {
   mockMapnik.lastStyle = undefined;
   mockPg.holdQueries = false;
   mockPg.queryFails = false;
+  mockPg.queryError = SECRET;
+  mockPg.poolOptions = undefined;
 });
 
 describe("tile routes", () => {
@@ -415,6 +425,22 @@ describe("tile routes", () => {
     expect(response.body).toEqual({ message: "Internal Server Error" });
     expect(response.text).not.toContain(SECRET);
   });
+});
+
+describe("a tile at zoom 0", () => {
+  it.each(["/0/0/0.png", "/0/0/0.grid.json", "/new/0/0/0.png", "/new/0/0/0.grid.json"])(
+    "%s answers 400, with no database query and no map",
+    async (route) => {
+      const app = loadApp(undefined);
+      const queriesBefore = mockQueries.length;
+      const builtBefore = mockMapnik.built;
+      const response = await request(app).get(route);
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ message: "bad tile coordinates" });
+      expect(mockQueries.length).toBe(queriesBefore);
+      expect(mockMapnik.built).toBe(builtBefore);
+    },
+  );
 });
 
 describe("a tile data error", () => {
@@ -929,6 +955,7 @@ describe("the render limit", () => {
 describe("the log", () => {
   const USER = "not-a-real-user";
   const PASSWORD = "not-a-real-password";
+  const ADDRESS = `postgresql://${USER}:${PASSWORD}@db.example.org:25060/treetracker`;
   /** @type {Array<"log" | "info" | "warn" | "error" | "debug" | "trace">} */
   const consoleMethods = ["log", "info", "warn", "error", "debug", "trace"];
   /** @type {string | undefined} */
@@ -938,7 +965,7 @@ describe("the log", () => {
 
   beforeEach(() => {
     savedUrl = process.env.DB_URL;
-    process.env.DB_URL = `postgresql://${USER}:${PASSWORD}@db.example.org:25060/treetracker`;
+    process.env.DB_URL = ADDRESS;
     spies = consoleMethods.map((method) => jest.spyOn(console, method).mockImplementation(() => {}));
   });
 
@@ -1024,5 +1051,75 @@ describe("the log", () => {
         expect(text).not.toContain(USER);
       }
     });
+  });
+
+  it("gives the pool only the address and the pool size, so that no parameter of DB_URL is an option of the pool", () => {
+    process.env.DB_URL = `${ADDRESS}?log=1&idleTimeoutMillis=1`;
+    loadApp(undefined);
+    expect(Object.keys(mockPg.poolOptions ?? {}).sort()).toEqual(["connectionString", "max"]);
+    expect(mockPg.poolOptions).toHaveProperty("connectionString", process.env.DB_URL);
+  });
+
+  it("stops at the start with a fixed text, and logs nothing, when DB_URL is not of the plain form", () => {
+    process.env.DB_URL = `postgresql://${USER}:made/up@db.example.org:25060/treetracker`;
+    expect(() => loadApp(undefined, {}, "trace")).toThrow(
+      new Error(
+        "DB_URL is not of the form postgresql://user:password@host:port/database, with " +
+          'an optional "?" and parameters but no host parameter. Escape each special ' +
+          'character of the user and the password, for example "/" as %2F and "@" as %40.',
+      ),
+    );
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+  });
+
+  // The texts of PostgreSQL for a failed login, with the user in the place of
+  // "%s".
+  describe.each([
+    ["a failed password login", 'password authentication failed for user "%s"'],
+    ["a login with no pg_hba.conf entry", 'no pg_hba.conf entry for host "10.0.0.1", user "%s", database "treetracker", SSL off'],
+    ["a role that does not exist", 'role "%s" does not exist'],
+  ])("when the database refuses %s", (_case, text) => {
+    it("the log of the tile data names no user of the database", async () => {
+      mockPg.queryFails = true;
+      mockPg.queryError = text.replace("%s", USER);
+      const app = loadApp(undefined, {}, "trace");
+      for (const spy of spies) spy.mockClear();
+      const response = await request(app).get("/10/512/511.png");
+      expect(response.status).toBe(500);
+      const lines = logLines();
+      expect(lines).toContainEqual(expect.stringContaining(text.replace("%s", "***")));
+      for (const line of lines) expect(line).not.toContain(USER);
+    });
+
+    it("the log of a map of zoom 16 names no user of the database", async () => {
+      // The form of the error of real Mapnik for a failed connection.
+      mockMapnik.mapError =
+        `Postgis Plugin: FATAL:  ${text.replace("%s", USER)}\n` +
+        `Connection string: 'host='db.example.org' port='25060' dbname='treetracker' user='${USER}' ` +
+        "connect_timeout=180 fallback_application_name=mapnik'\n";
+      const app = loadApp(undefined, {}, "trace");
+      for (const spy of spies) spy.mockClear();
+      const response = await request(app).get("/16/32768/32768.png");
+      expect(response.status).toBe(500);
+      const lines = logLines();
+      expect(lines).toContainEqual(expect.stringContaining(text.replace("%s", "***")));
+      expect(lines).toContainEqual(expect.stringContaining("dbname='treetracker' user=*** connect_timeout=180"));
+      for (const line of lines) expect(line).not.toContain(USER);
+    });
+  });
+
+  it("hides the address and the password in an error text of the database", async () => {
+    mockPg.queryFails = true;
+    mockPg.queryError = `the address ${ADDRESS}, the password ${PASSWORD}`;
+    const app = loadApp(undefined, {}, "trace");
+    for (const spy of spies) spy.mockClear();
+    const response = await request(app).get("/10/512/511.png");
+    expect(response.status).toBe(500);
+    const lines = logLines();
+    expect(lines).toContainEqual(expect.stringContaining("the address ***, the password ***"));
+    for (const line of lines) {
+      expect(line).not.toContain(PASSWORD);
+      expect(line).not.toContain(USER);
+    }
   });
 });

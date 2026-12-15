@@ -149,6 +149,25 @@ describe("PGPool", () => {
     expect(query).toHaveBeenCalledTimes(2);
   });
 
+  it("gives an error that the pool throws before the query starts to the request, and keeps no entry", async () => {
+    const query = jest.fn(() => {
+      throw new Error("the pool cannot start the query");
+    });
+    const pgPool = new PGPool({ pool: { query } });
+    await expect(pgPool.getQuery("sql")).rejects.toThrow("the pool cannot start the query");
+    expect(pgPool.inFlightCount).toBe(0);
+    // A later request for the same sql runs the query again, and does not
+    // wait for the first one.
+    await expect(pgPool.getQuery("sql")).rejects.toThrow("the pool cannot start the query");
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(pgPool.inFlightCount).toBe(0);
+    // 2 requests at the same time share the query, and each gets the error.
+    const both = await Promise.allSettled([pgPool.getQuery("sql"), pgPool.getQuery("sql")]);
+    expect(both.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(pgPool.inFlightCount).toBe(0);
+  });
+
 });
 
 describe("PGPool with bound values", () => {
